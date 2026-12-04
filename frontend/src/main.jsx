@@ -1,0 +1,722 @@
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import models from '../../backend/chatbox/models.json'
+import { api, apiUrl, filePreviewUrl, fileUrl, imageUrl } from './api'
+import { ConfirmDelete, LinkBrowserDialog } from './dialog'
+import { FilePreviewDialog, FilesPage, imagePreviewUrl, isPreviewImage } from './files'
+import { Icon } from './icons'
+import { PageTrigger, useOlderPages } from './paging'
+import { BrandMark, DownloadLink, IconButton, SelectField } from './ui'
+import './styles.css'
+
+const readiness = {
+  checking: 'Đang kiểm tra Codex',
+  ready: 'Codex sẵn sàng',
+  auth: 'Codex chưa sẵn sàng · thiếu xác thực',
+  offline: 'Chưa kết nối được Codex',
+  sandbox: 'Sandbox chưa sẵn sàng',
+}
+
+const suggestions = [
+  { icon: 'terminal', title: 'Giải thích mã', prompt: 'Giúp tôi giải thích đoạn mã sau:\n' },
+  { icon: 'document', title: 'Tóm tắt tài liệu', prompt: 'Tóm tắt nội dung chính của tài liệu tôi đính kèm.' },
+  { icon: 'image', title: 'Phân tích hình ảnh', prompt: 'Mô tả các chi tiết chính trong ảnh tôi đính kèm.' },
+]
+
+const agents = [
+  { value: 'default', label: 'Trợ lý' },
+  { value: 'interview', label: 'Interview' },
+  { value: 'editor', label: 'Editor' },
+  { value: 'teacher', label: 'English Teacher' },
+]
+
+function Composer({ text, setText, inputRef, disabled, busy, canStop, model, onModelChange, onSend, onStop }) {
+  const [agent, setAgent] = useState(() => {
+    const saved = localStorage.getItem('chatbox-agent')
+    return agents.some(option => option.value === saved) ? saved : 'default'
+  })
+  const [files, setFiles] = useState([])
+  const [fileError, setFileError] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const picker = useRef(null)
+  const submittingRef = useRef(false)
+
+  function attach(added) {
+    const next = [...files, ...added]
+    if (next.length > 4) {
+      setFileError('Mỗi tin nhắn chỉ gửi tối đa 4 tệp.')
+      return
+    }
+    const oversized = added.find(file => file.size > 1024 ** 3)
+    if (oversized) {
+      setFileError(`«${oversized.name}» vượt quá giới hạn 1 GB.`)
+      return
+    }
+    setFiles(next)
+    setFileError('')
+  }
+
+  async function send() {
+    if (disabled || busy || submittingRef.current || (!text.trim() && !files.length)) return
+    submittingRef.current = true
+    setSubmitting(true)
+    try {
+      if (await onSend(text, files, agent)) {
+        setText('')
+        setFiles([])
+        setFileError('')
+      }
+    } finally {
+      submittingRef.current = false
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <form className="composer" onSubmit={event => { event.preventDefault(); void send() }}>
+      {files.length > 0 && (
+        <ul className="attachments">
+          {files.map((file, index) => (
+            <li key={`${file.name}-${index}`}>
+              <Icon name="document" className="size-4 shrink-0 text-chat-accent" />
+              <span className="min-w-0 truncate" title={file.name}>{file.name}</span>
+              <IconButton icon="close" label={`Bỏ tệp ${file.name}`}
+                disabled={submitting} onClick={() => setFiles(files.filter((_, i) => i !== index))} />
+            </li>
+          ))}
+        </ul>
+      )}
+      <textarea
+        ref={inputRef}
+        rows={2}
+        aria-label="Tin nhắn cho Codex"
+        placeholder="Nhắn cho Codex…"
+        maxLength={30000}
+        value={text}
+        readOnly={submitting}
+        onChange={event => setText(event.target.value)}
+        onPaste={event => {
+          const pasted = [...event.clipboardData.files].filter(file => /^(image|video)\//.test(file.type))
+          if (pasted.length && !submitting) {
+            event.preventDefault()
+            attach(pasted)
+          }
+        }}
+        onKeyDown={event => {
+          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+            event.preventDefault()
+            void send()
+          }
+        }}
+      />
+      {fileError && <p role="alert" className="inline-error">{fileError}</p>}
+      <div className="composer-actions">
+        <input type="file" hidden multiple ref={picker}
+          onChange={event => {
+            attach([...event.target.files])
+            event.target.value = ''
+          }} />
+        <IconButton icon="clip" label="Đính kèm tệp" onClick={() => picker.current.click()} disabled={submitting} />
+        <SelectField label="Agent" value={agent} disabled={busy || submitting} options={agents}
+          onChange={value => {
+            setAgent(value)
+            localStorage.setItem('chatbox-agent', value)
+          }} />
+        <SelectField label="Model" icon="chip" value={model} onChange={onModelChange}
+          options={models} disabled={busy || submitting} />
+        {canStop ? (
+          <IconButton icon="stop" label="Dừng" className="stop composer-submit" onClick={onStop} />
+        ) : (
+          <IconButton type="submit" icon="send" className="primary composer-submit"
+            label={submitting ? 'Đang gửi…' : 'Gửi tin nhắn'} aria-busy={submitting}
+            disabled={disabled || busy || submitting || (!text.trim() && !files.length)} />
+        )}
+      </div>
+    </form>
+  )
+}
+
+function replyLinks(text, sessionId) {
+  const results = []
+  const links = /\[([^\]\n]+)\]\(\/?runtime-data\/([^\n)]+)\)/g
+  for (const match of text.matchAll(links)) {
+    let path
+    try { path = decodeURIComponent(match[2]) } catch { continue }
+    if (!path.includes('/')) path = `output/legacy/${path}`
+    if (!path.startsWith(`output/${sessionId}/`) && !path.startsWith('output/legacy/')) continue
+    if (path.includes('\\') || path.split('/').some(segment => !segment || segment === '.' || segment === '..')) continue
+    results.push({ path, label: match[1], start: match.index, end: match.index + match[0].length })
+  }
+  return results
+}
+
+function ReplyText({ text, links, outputs, onPreview }) {
+  const parts = []
+  let offset = 0
+  for (const link of links) {
+    parts.push(text.slice(offset, link.start))
+    parts.push(
+      <a key={link.start} href={filePreviewUrl(link.path)} onClick={event => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+        event.preventDefault()
+        onPreview(outputs.get(link.path) || { path: link.path, name: link.path.split('/').at(-1) })
+      }}>{link.label}</a>,
+    )
+    offset = link.end
+  }
+  parts.push(text.slice(offset))
+  return <div className="message-text">{parts}</div>
+}
+
+function ChatFile({ file, onImageLoad, onPreview }) {
+  const [imageFailed, setImageFailed] = useState(false)
+  const image = isPreviewImage(file)
+  const thumbnail = image && imagePreviewUrl(file)
+  return (
+    <figure className={`chat-file ${image ? 'chat-file-image' : ''}`}>
+      {thumbnail && !imageFailed && (
+        <button type="button" className="chat-file-visual" onClick={() => onPreview(file)} aria-label={`Xem ảnh ${file.name}`}>
+          <img src={thumbnail} alt={file.name} loading="lazy" decoding="async"
+            onLoad={onImageLoad} onError={() => setImageFailed(true)} />
+        </button>
+      )}
+      <figcaption className="chat-file-actions">
+        <button type="button" className="chat-file-name" title={file.name} onClick={() => onPreview(file)}>
+          {(!thumbnail || imageFailed) && <Icon name={image ? 'image' : 'document'} className="size-4 shrink-0" />}
+          <span className="truncate">{file.name}</span>
+        </button>
+        <DownloadLink href={file.downloadUrl || fileUrl(file.path, true)} label={`Tải ${file.name}`} />
+      </figcaption>
+    </figure>
+  )
+}
+
+function TurnReply({ turn, sessionId, onImageLoad, onPreview }) {
+  const links = new Map()
+  const outputs = new Map()
+  const renamed = new Map()
+  for (const item of turn.items) {
+    if (item.type === 'message') links.set(item.id, replyLinks(item.text, sessionId))
+    if (item.type === 'output') {
+      outputs.set(item.path, item)
+      if (item.source_path) renamed.set(item.source_path, item.path)
+    }
+  }
+  for (const messageLinks of links.values()) {
+    for (const link of messageLinks) link.path = renamed.get(link.path) || link.path
+  }
+  if (turn.status === 'completed') {
+    for (const messageLinks of links.values()) {
+      for (const link of messageLinks) {
+        if (isPreviewImage(link) && !outputs.has(link.path)) {
+          outputs.set(link.path, { path: link.path, name: link.path.split('/').at(-1), image: true })
+        }
+      }
+    }
+  }
+  const entries = []
+  let pending = []
+  function flushActivities() {
+    if (pending.length >= 3) {
+      entries.push({ type: 'group', id: pending[0].id, items: pending })
+    } else {
+      entries.push(...pending)
+    }
+    pending = []
+  }
+  for (const item of turn.items) {
+    if (item.type === 'command' || item.type === 'fileChange' || (item.type !== 'message' && item.type !== 'output')) {
+      pending.push(item)
+    } else {
+      flushActivities()
+      if (item.type === 'message') entries.push(item)
+    }
+  }
+  flushActivities()
+
+  return (
+    <div className="reply">
+      <span className="speaker"><BrandMark />Codex</span>
+      {entries.map(item => (
+        item.type === 'message' ? (
+          <ReplyText key={item.id} text={item.text} links={links.get(item.id)} outputs={outputs} onPreview={onPreview} />
+        ) : item.type === 'group' ? (
+          <ActivityGroup key={item.id} items={item.items} />
+        ) : (
+          <Activity key={item.id} item={item} />
+        )
+      ))}
+      {outputs.size > 0 && <div className="flex min-w-0 flex-wrap items-start gap-3">
+        {[...outputs.values()].map(file => <ChatFile key={file.path} file={file}
+          onImageLoad={onImageLoad} onPreview={onPreview} />)}
+      </div>}
+      {turn.status === 'running' && <span className="muted" role="status">Đang xử lý…</span>}
+      {turn.status === 'interrupted' && <span className="muted">Tác vụ đã dừng.</span>}
+      {turn.status === 'failed' && <span className="inline-error">{turn.error || 'Tác vụ gặp lỗi.'}</span>}
+    </div>
+  )
+}
+
+function Activity({ item }) {
+  const status = {
+    inProgress: { icon: 'progress', label: 'Đang xử lý' },
+    completed: { icon: 'check', label: 'Thành công' },
+    failed: { icon: 'close', label: 'Gặp lỗi' },
+    declined: { icon: 'close', label: 'Bị từ chối' },
+  }[item.status]
+  const title = item.tool || (item.type === 'command' ? 'Chạy lệnh' : 'Chỉnh sửa tệp')
+  const icon = item.type === 'file' ? 'document' : item.type === 'command' ? 'terminal' : 'chip'
+  const hasDetails = Boolean(item.text)
+  const Container = hasDetails ? 'details' : 'div'
+  const Header = hasDetails ? 'summary' : 'div'
+  return (
+    <Container className="activity">
+      <Header className="activity-heading">
+        <span className="activity-icon"><Icon name={icon} className="size-4" /></span>
+        <span className="activity-title break-all">{title}
+          {item.purpose && <span className="activity-purpose">{item.purpose}</span>}
+        </span>
+        {status ? (
+          <span className={`activity-status ${item.status}`} role="img" aria-label={status.label} title={status.label}>
+            <Icon name={status.icon} className="size-4" />
+          </span>
+        ) : <span className="activity-unknown">{item.status}</span>}
+        {hasDetails && <Icon name="chevron" className="activity-chevron size-4" />}
+      </Header>
+      {hasDetails && <pre>{item.text}</pre>}
+    </Container>
+  )
+}
+
+function ActivityGroup({ items }) {
+  const failed = items.some(item => item.status === 'failed' || item.status === 'declined')
+  const running = items.some(item => item.status === 'inProgress')
+  const status = failed ? { icon: 'close', label: 'Có hoạt động gặp lỗi', className: 'failed' }
+    : running ? { icon: 'progress', label: 'Đang xử lý', className: 'inProgress' }
+      : { icon: 'check', label: 'Thành công', className: 'completed' }
+  return (
+    <details className="activity activity-group">
+      <summary>
+        <span className="activity-icon"><Icon name="terminal" className="size-4" /></span>
+        <span className="activity-title">{items.length} hoạt động
+          {running && <span className="activity-purpose">
+            {items.filter(item => item.status === 'inProgress').map(item =>
+              item.tool || (item.type === 'command' ? 'Chạy lệnh' : 'Chỉnh sửa tệp')).join(' · ')}
+          </span>}
+        </span>
+        <span className={`activity-status ${status.className}`} role="img" aria-label={status.label} title={status.label}>
+          <Icon name={status.icon} className="size-4" />
+        </span>
+        <Icon name="chevron" className="activity-chevron size-4" />
+      </summary>
+      <div className="activity-group-list">
+        {items.map(item => <Activity key={item.id} item={item} />)}
+      </div>
+    </details>
+  )
+}
+
+function Conversation({ sessionId, snapshot, loading, onSuggestion }) {
+  const [previewFile, setPreviewFile] = useState(null)
+  const [scrollingUp, setScrollingUp] = useState(false)
+  const scroll = useRef(null)
+  const follow = useRef(true)
+  const older = useOlderPages(`/sessions/${sessionId}`, snapshot?.next, result => result.turns)
+  const latest = snapshot?.turns || []
+  const [retained, setRetained] = useState([])
+  const previous = useRef([])
+  const anchor = useRef(null)
+  const turns = [...new Map([...older.items, ...retained, ...latest].map(turn => [turn.id, turn])).values()]
+    .sort((first, second) => first.position - second.position)
+
+  useEffect(() => {
+    const first = latest[0]?.position
+    if (first && (older.items.length || older.loading)) {
+      const dropped = previous.current.filter(turn => turn.position < first)
+      if (dropped.length) setRetained(items => [...items, ...dropped])
+    }
+    previous.current = latest
+  }, [snapshot, older.items.length, older.loading])
+
+  function loadOlder() {
+    if (older.loading) return
+    const element = scroll.current
+    const visible = [...element.querySelectorAll('.exchange')]
+      .find(article => article.getBoundingClientRect().bottom > element.getBoundingClientRect().top)
+    anchor.current = visible && { element: visible, top: visible.getBoundingClientRect().top }
+    follow.current = false
+    void older.load()
+  }
+
+  function scrollToLatest() {
+    if (follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
+  }
+  useLayoutEffect(() => {
+    if (anchor.current?.element.isConnected) {
+      scroll.current.scrollTop += anchor.current.element.getBoundingClientRect().top - anchor.current.top
+    }
+    anchor.current = null
+  }, [older.items.length])
+  useEffect(scrollToLatest, [snapshot])
+  return (
+    <div className="conversation" ref={scroll} onScroll={event => {
+      const element = event.currentTarget
+      follow.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80
+      setScrollingUp(!follow.current)
+    }}>
+      {loading && <p className="conversation-loading muted" role="status">Đang tải phiên…</p>}
+      {!loading && turns.length === 0 && (
+        <div className="empty">
+          <BrandMark className="welcome-mark" />
+          <h1>Hôm nay bạn muốn làm gì?</h1>
+          <p>Hỏi Codex về mã nguồn, tài liệu hoặc hình ảnh.</p>
+          <div className="suggestions">
+            {suggestions.map(({ icon, title, prompt }) => (
+              <button key={title} type="button" className="suggestion" onClick={() => onSuggestion(prompt)}>
+                <span className="suggestion-icon"><Icon name={icon} /></span>
+                <span>{title}</span>
+                <Icon name="arrow" className="suggestion-arrow size-4" />
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {older.next && <PageTrigger loading={older.loading} error={older.error} auto={scrollingUp}
+        label="Tải tin nhắn cũ hơn" onLoad={loadOlder} />}
+      {turns.map(turn => (
+        <article key={turn.id} className="exchange">
+          <div className="prompt">
+            {turn.prompt && <div className="message-text">{turn.prompt}</div>}
+            {turn.images.length > 0 && <div className="image-grid">
+              {turn.images.map(image => (
+                <ChatFile key={image.id}
+                  file={{ ...image, path: `input/${sessionId}/${image.id}`,
+                    imageSrc: imageUrl(sessionId, image.id), downloadUrl: imageUrl(sessionId, image.id, true) }}
+                  onImageLoad={scrollToLatest} onPreview={setPreviewFile} />
+              ))}
+            </div>}
+          </div>
+          <TurnReply turn={turn} sessionId={sessionId} onImageLoad={scrollToLatest} onPreview={setPreviewFile} />
+        </article>
+      ))}
+      {previewFile && <FilePreviewDialog file={previewFile} className="chat-file-dialog" onClose={() => setPreviewFile(null)} />}
+    </div>
+  )
+}
+
+function App() {
+  const [sessionPage, setSessionPage] = useState(null)
+  const olderSessions = useOlderPages('/sessions', sessionPage?.next, result => result.items)
+  const sessions = [...new Map([
+    ...olderSessions.items, ...(sessionPage?.items || []),
+  ].map(session => [session.id, session])).values()].sort((first, second) =>
+    second.updated_at.localeCompare(first.updated_at) || second.id.localeCompare(first.id))
+  const [selected, setSelected] = useState(() => localStorage.getItem('chatbox-session'))
+  const [snapshot, setSnapshot] = useState(null)
+  const [status, setStatus] = useState({ codex: 'checking', active_session_id: null })
+  const [error, setError] = useState('')
+  const [menu, setMenu] = useState(false)
+  const [preferredModel, setPreferredModel] = useState(() => localStorage.getItem('chatbox-model'))
+  const [deleting, setDeleting] = useState(null)
+  const [confirmSession, setConfirmSession] = useState(null)
+  const [browser, setBrowser] = useState({ can_link: false, linked: false })
+  const [browserLink, setBrowserLink] = useState(null)
+  const [linkAction, setLinkAction] = useState(false)
+  const [redeeming, setRedeeming] = useState(() => new URLSearchParams(location.hash.slice(1)).has('link'))
+  const [draft, setDraft] = useState('')
+  const drawer = useRef(null)
+  const drawerToggle = useRef(null)
+  const input = useRef(null)
+
+  useEffect(() => {
+    if (!menu) return
+    const desktop = window.matchMedia('(min-width: 64rem)')
+    if (desktop.matches) {
+      setMenu(false)
+      return
+    }
+    const close = () => setMenu(false)
+    desktop.addEventListener('change', close)
+    drawer.current.querySelector('.sidebar-close')?.focus()
+    function keepFocus(event) {
+      if (document.querySelector('.confirm-dialog[open]')) return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        close()
+      }
+      if (event.key !== 'Tab') return
+      const controls = [...drawer.current.querySelectorAll('button:not(:disabled), a[href]')]
+      const first = controls[0]
+      const last = controls.at(-1)
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault()
+        last?.focus()
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault()
+        first?.focus()
+      }
+    }
+    document.addEventListener('keydown', keepFocus)
+    return () => {
+      desktop.removeEventListener('change', close)
+      document.removeEventListener('keydown', keepFocus)
+      if (!desktop.matches) drawerToggle.current?.focus()
+    }
+  }, [menu])
+
+  useEffect(() => {
+    const viewport = window.visualViewport
+    if (!viewport) return
+    const root = document.documentElement
+    let frame = 0
+    let settleTimer = 0
+    function syncViewport() {
+      frame = 0
+      if (viewport.scale !== 1 || viewport.height <= 0) return
+      const height = Math.round(viewport.height)
+      const hidden = Math.max(0, root.clientHeight - height)
+      const top = Math.min(hidden, Math.max(0, Math.round(viewport.offsetTop)))
+      root.style.setProperty('--chatbox-viewport', `${height}px`)
+      root.style.setProperty('--chatbox-viewport-top', `${top}px`)
+      root.style.setProperty('--chatbox-viewport-bottom', `${hidden - top}px`)
+    }
+    function scheduleViewport() {
+      clearTimeout(settleTimer)
+      cancelAnimationFrame(frame)
+      // iOS reports intermediate sizes and offsets while the keyboard animates.
+      // Apply the final pair together to avoid moving the composer twice.
+      settleTimer = setTimeout(() => { frame = requestAnimationFrame(syncViewport) }, 120)
+    }
+    syncViewport()
+    viewport.addEventListener('resize', scheduleViewport)
+    viewport.addEventListener('scroll', scheduleViewport)
+    return () => {
+      viewport.removeEventListener('resize', scheduleViewport)
+      viewport.removeEventListener('scroll', scheduleViewport)
+      cancelAnimationFrame(frame)
+      clearTimeout(settleTimer)
+      root.style.removeProperty('--chatbox-viewport')
+      root.style.removeProperty('--chatbox-viewport-top')
+      root.style.removeProperty('--chatbox-viewport-bottom')
+    }
+  }, [])
+
+  useEffect(() => {
+    const code = new URLSearchParams(location.hash.slice(1)).get('link')
+    if (code === null) return
+    history.replaceState(null, '', `${location.pathname}${location.search}`)
+    api('/browser-links/redeem', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code }),
+    }).then(() => location.reload()).catch(failure => {
+      setError(failure.status === 422 ? 'Liên kết không hợp lệ.' : failure.message)
+      setRedeeming(false)
+    })
+  }, [])
+
+  useEffect(() => {
+    if (redeeming) return
+    if (selected) localStorage.setItem('chatbox-session', selected)
+    else localStorage.removeItem('chatbox-session')
+    const query = selected ? `?${new URLSearchParams({ session_id: selected })}` : ''
+    const stream = new EventSource(apiUrl(`/events${query}`))
+    stream.onmessage = event => {
+      const update = JSON.parse(event.data)
+      setSessionPage(update.sessions)
+      setStatus(update.status)
+      setSnapshot(update.snapshot)
+      setBrowser(update.browser)
+      if (selected && !update.snapshot) setSelected(current => current === selected ? null : current)
+    }
+    stream.onerror = () => {
+      setStatus(current => ({ ...current, codex: 'offline' }))
+    }
+    stream.addEventListener('scope-changed', () => {
+      stream.close()
+      location.reload()
+    })
+    return () => stream.close()
+  }, [selected, redeeming])
+
+  function select(id) {
+    setSelected(id)
+    setMenu(false)
+    setError('')
+  }
+
+  async function newSession() {
+    try {
+      const session = await api('/sessions', { method: 'POST' })
+      select(session.id)
+      return session
+    } catch (failure) {
+      setError(failure.message)
+      return null
+    }
+  }
+
+  async function removeSession(session) {
+    if (deleting) return
+    setConfirmSession(null)
+    setDeleting(session.id)
+    setError('')
+    try {
+      await api(`/sessions/${session.id}`, { method: 'DELETE' })
+      setSessionPage(current => current && { ...current, items: current.items.filter(entry => entry.id !== session.id) })
+      olderSessions.remove(session.id)
+      setSelected(current => current === session.id ? null : current)
+      setSnapshot(current => current?.session.id === session.id ? null : current)
+    } catch (failure) {
+      setError(failure.message)
+    } finally {
+      setDeleting(null)
+    }
+  }
+
+  async function linkBrowser() {
+    setError('')
+    setLinkAction(true)
+    try {
+      const { url } = await api('/browser-links', { method: 'POST' })
+      setBrowserLink(url)
+    } catch (failure) {
+      setError(failure.message)
+    } finally {
+      setLinkAction(false)
+    }
+  }
+
+  async function unlinkBrowser() {
+    setError('')
+    setLinkAction(true)
+    try {
+      await api('/browser-links/current', { method: 'DELETE' })
+      location.reload()
+    } catch (failure) {
+      setError(failure.message)
+      setLinkAction(false)
+    }
+  }
+
+  function changeModel(id) {
+    setPreferredModel(id)
+    localStorage.setItem('chatbox-model', id)
+  }
+
+  const model = models.find(option => option.value === preferredModel) || models[0]
+
+  async function send(text, files, agent) {
+    setError('')
+    const sessionId = selected || (await newSession())?.id
+    if (!sessionId) return false
+    const form = new FormData()
+    form.append('text', text)
+    form.append('agent', agent)
+    form.append('model', model.value)
+    files.forEach(file => form.append('files', file))
+    try {
+      const accepted = await api(`/sessions/${sessionId}/turns`, { method: 'POST', body: form })
+      setSnapshot(current => {
+        // The event stream may already have rendered a newer copy of this turn.
+        const turnId = accepted.turns.at(-1)?.id
+        return current?.turns.some(turn => turn.id === turnId) ? current : accepted
+      })
+      return true
+    } catch (failure) {
+      setError(failure.message)
+      return false
+    }
+  }
+
+  async function stop() {
+    try {
+      await api(`/sessions/${selected}/interrupt`, { method: 'POST' })
+    } catch (failure) {
+      setError(failure.message)
+    }
+  }
+
+  const current = snapshot?.session.id === selected ? snapshot : null
+  const title = current?.session.title || sessions.find(item => item.id === selected)?.title
+  const running = current?.turns.at(-1)?.status === 'running'
+  const busyElsewhere = !!status.busy && (!status.active_session_id || status.active_session_id !== selected)
+
+  return (
+    <div className="layout">
+      {menu && <button type="button" className="sidebar-scrim" tabIndex={-1} aria-label="Đóng lịch sử" onClick={() => setMenu(false)} />}
+      <aside id="history" ref={drawer} className={menu ? 'sidebar open' : 'sidebar'}
+        role={menu ? 'dialog' : undefined} aria-modal={menu || undefined} aria-labelledby="history-title">
+        <div className="brand">
+          <BrandMark />
+          <span>ChatBox</span>
+          <IconButton icon="close" label="Đóng lịch sử" className="sidebar-close" onClick={() => setMenu(false)} />
+        </div>
+        <button type="button" className="new-session" onClick={newSession}><Icon name="plus" />Phiên mới</button>
+        {browser.can_link && <button type="button" className="quiet justify-start" disabled={linkAction} onClick={linkBrowser}>
+          Dùng lịch sử trên web
+        </button>}
+        {browser.linked && <button type="button" className="quiet justify-start" disabled={linkAction} onClick={unlinkBrowser}>
+          Ngắt liên kết local
+        </button>}
+        <h2 id="history-title">Lịch sử</h2>
+        {menu && error && <p role="alert" className="inline-error sidebar-error">{error}</p>}
+        <nav aria-label="Phiên đã lưu">
+          {!sessions.length && <p className="history-empty">Chưa có phiên nào.</p>}
+          {sessions.map(session => (
+            <div key={session.id} className="session-row">
+              <button type="button" className="session" disabled={session.deleting || deleting === session.id}
+                aria-current={selected === session.id ? 'page' : undefined}
+                title={session.title} onClick={() => select(session.id)}>
+                <Icon name="chat" className="size-[1.1rem] shrink-0" />
+                {session.active && <span className="dot" role="img" aria-label="Đang chạy" />}
+                <span>{session.title}</span>
+              </button>
+              <IconButton icon="trash" className="delete-icon"
+                label={`${session.deleting ? 'Xóa lại phiên' : 'Xóa phiên'} ${session.title}`}
+                aria-busy={deleting === session.id}
+                disabled={!!deleting || !!status.busy || session.active}
+                onClick={() => setConfirmSession(session)} />
+            </div>
+          ))}
+          {olderSessions.next && <PageTrigger loading={olderSessions.loading} error={olderSessions.error}
+            onLoad={olderSessions.load} />}
+        </nav>
+      </aside>
+      <main className="main" inert={menu || undefined}>
+        <header className="chat-header">
+          <IconButton icon="sidebar" label="Lịch sử" className="menu-button" ref={drawerToggle} aria-expanded={menu}
+            aria-controls="history" onClick={() => setMenu(!menu)} />
+          <div className="header-context">
+            <strong title={title}>{title || 'Chat với Codex'}</strong>
+            <span className={status.codex === 'ready' ? 'state ready' : 'state'} role="status">
+              <span className="dot" /> {readiness[status.codex] || readiness.offline}
+            </span>
+          </div>
+          <a href="files" className="quiet bordered header-files"><Icon name="folder" />Tệp</a>
+        </header>
+        <Conversation key={selected} sessionId={selected} snapshot={current}
+          loading={!!selected && !current && !error}
+          onSuggestion={prompt => {
+            setDraft(current => current ? `${current}\n${prompt}` : prompt)
+            input.current?.focus({ preventScroll: true })
+          }} />
+        <section className="input-area" aria-label="Soạn tin nhắn">
+          {!menu && error && <p role="alert" className="inline-error">{error}</p>}
+          {busyElsewhere && <p className="muted">Codex đang xử lý một phiên khác.</p>}
+          <Composer text={draft} setText={setDraft} inputRef={input}
+            disabled={status.codex !== 'ready' || !!deleting} busy={running || busyElsewhere}
+            canStop={running} model={model.value} onModelChange={changeModel}
+            onSend={send} onStop={stop} />
+          <p className="composer-hint">Enter để gửi <span aria-hidden="true">·</span> Shift + Enter để xuống dòng</p>
+        </section>
+      </main>
+      {confirmSession && (
+        <ConfirmDelete title="Xóa phiên" detail={`Phiên “${confirmSession.title}” và các tệp thuộc phiên sẽ bị xóa.`}
+          onCancel={() => setConfirmSession(null)} onConfirm={() => void removeSession(confirmSession)} />
+      )}
+      {browserLink && <LinkBrowserDialog url={browserLink} onClose={() => setBrowserLink(null)} />}
+    </div>
+  )
+}
+
+const filesPage = window.location.pathname.endsWith('/files')
+createRoot(document.getElementById('root')).render(filesPage ? <FilesPage /> : <App />)

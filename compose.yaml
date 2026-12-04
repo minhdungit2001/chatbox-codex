@@ -1,0 +1,25 @@
+services:
+  app:
+    build: .
+    init: true
+    ports:
+      - "127.0.0.1:${CHATBOX_PORT:-8081}:8000"
+    environment:
+      CHATBOX_PUBLIC_HOST: ${CHATBOX_PUBLIC_HOST:-}
+      CHATBOX_SHARED_HISTORY: ${CHATBOX_SHARED_HISTORY:-0}
+    volumes:
+      - ./runtime-data:/runtime-data
+      - chat-data:/state/chat
+      - codex-data:/state/codex
+    tmpfs:
+      - /chatbox-attachments:uid=10001,gid=10001,mode=0700,nosuid,nodev,noexec
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      # Codex's inner sandbox needs to create its own namespaces.
+      - seccomp:unconfined
+
+volumes:
+  chat-data:
+  codex-data:

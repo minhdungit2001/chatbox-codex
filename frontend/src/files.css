@@ -1,0 +1,84 @@
+.file-manager {
+  @apply grid h-dvh grid-rows-[auto_minmax(0,1fr)] overflow-hidden;
+  --file-gutter: .625rem;
+}
+.file-toolbar {
+  @apply z-10 border-b border-chat-line bg-chat-panel;
+  padding: env(safe-area-inset-top) max(var(--file-gutter), env(safe-area-inset-right))
+    .25rem max(var(--file-gutter), env(safe-area-inset-left));
+}
+.file-header, .file-tabs, .file-manager-grid, .file-manager-body > p { @apply mx-auto max-w-[72rem]; }
+.file-header { @apply grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-1; }
+.file-header h1 { @apply truncate text-base font-bold sm:text-lg; }
+.file-tabs { @apply grid grid-cols-2 gap-1 sm:flex; }
+.file-tabs .quiet { @apply gap-1.5 rounded-lg px-2 sm:px-3; }
+.file-tabs [aria-pressed="true"] { @apply bg-chat-raised text-chat-accent; }
+.file-count { @apply rounded-md bg-chat-panel px-1.5 text-xs tabular-nums; }
+
+.file-manager-body {
+  @apply min-h-0 overflow-y-auto overscroll-contain;
+  padding: .5rem max(var(--file-gutter), env(safe-area-inset-right))
+    max(.5rem, env(safe-area-inset-bottom)) max(var(--file-gutter), env(safe-area-inset-left));
+}
+.file-manager-grid { @apply grid min-w-0 grid-cols-[minmax(0,1fr)] items-start gap-3; }
+.file-catalog, .file-details { @apply min-w-0 rounded-xl border border-chat-line bg-chat-panel; }
+.file-list { @apply m-0 list-none divide-y divide-chat-line px-1; }
+.file-list:empty { display: none; }
+.file-row { @apply grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center; }
+.file-row.selected { @apply bg-chat-raised/65; }
+.file-select {
+  @apply flex h-13 min-w-0 items-center gap-2 rounded-lg px-1.5 text-left text-sm hover:bg-chat-raised;
+}
+.file-type {
+  @apply relative grid size-8 shrink-0 place-items-center overflow-hidden rounded-lg bg-chat-raised text-chat-accent;
+}
+.file-type img { @apply absolute inset-0 size-full bg-chat-panel object-cover; }
+
+.file-details {
+  @apply min-w-0 overflow-hidden;
+}
+.file-preview-dialog {
+  @apply fixed inset-0 m-0 h-dvh w-full max-h-none max-w-none overflow-y-auto overscroll-contain bg-chat-panel text-chat-text;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.file-preview-heading {
+  @apply sticky top-0 z-10 grid min-w-0 grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-1 border-b border-chat-line bg-chat-panel px-2 py-1 sm:px-3;
+}
+.file-preview-heading h2 { @apply text-sm font-semibold sm:text-base; }
+.file-meta { @apply truncate text-xs text-chat-muted; }
+.file-preview-content { @apply min-w-0 bg-chat-bg; }
+.image-zoom-controls { @apply hidden w-fit items-center gap-0.5 rounded-xl border border-chat-line bg-chat-bg p-0.5; }
+.image-zoom-controls .icon-button { @apply size-9 min-h-9 rounded-lg; }
+.image-zoom-controls .icon-button svg { @apply size-4; }
+.image-zoom-controls output { @apply min-w-11 text-center text-xs font-semibold tabular-nums text-chat-text; }
+.image-viewport { @apply min-w-0; }
+.image-zoom-surface { @apply w-fit max-w-full mx-auto; }
+.image-viewport.zoomed .image-zoom-surface { max-width: none; }
+.image-viewport.zoomed {
+  @apply overflow-auto overscroll-contain;
+  max-height: calc(100dvh - 3.5rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+}
+.file-preview-image {
+  @apply mx-auto block h-auto w-auto max-w-full object-contain;
+  max-height: calc(100dvh - 3.5rem - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+}
+.file-preview-html { @apply block h-[75dvh] w-full border-0 bg-white; }
+.file-preview-content pre { @apply m-0 p-2.5 text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap sm:p-4; }
+.file-preview-status { @apply p-2.5 text-sm text-chat-muted sm:p-4; }
+
+@media (min-width: 64rem) {
+  .file-manager { --file-gutter: 1.25rem; }
+  .file-manager-grid { grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); }
+  .file-manager-body { @apply pt-3; }
+  .file-preview-heading.with-zoom { grid-template-columns: minmax(0, 1fr) auto auto auto; }
+  .image-zoom-controls { @apply mr-2 flex; }
+  .image-viewport { @apply bg-chat-sidebar p-3; }
+  .chat-file-dialog { @apply m-auto h-[min(80dvh,45rem)] w-[min(88vw,62rem)] rounded-2xl border border-chat-line p-0; }
+  .chat-file-dialog .file-preview-image {
+    max-height: calc(min(80dvh, 45rem) - 5rem);
+  }
+  .chat-file-dialog .image-viewport.zoomed {
+    max-height: calc(min(80dvh, 45rem) - 5rem);
+  }
+  .chat-file-dialog::backdrop { @apply bg-[#241b38]/45; }
+}

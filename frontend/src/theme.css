@@ -1,0 +1,73 @@
+@theme {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --color-chat-bg: #faf9fd;
+  --color-chat-sidebar: #f1eff7;
+  --color-chat-panel: #ffffff;
+  --color-chat-line: #e3dfed;
+  --color-chat-text: #252239;
+  --color-chat-muted: #666179;
+  --color-chat-accent: #6546c5;
+  --color-chat-accent-hover: #5336af;
+  --color-chat-raised: #eee9fc;
+}
+
+@layer base {
+  html { color-scheme: light; }
+  body { @apply bg-chat-bg font-sans text-chat-text antialiased; }
+  a { @apply text-chat-accent underline-offset-4; }
+  button:not(:disabled), select:not(:disabled) { cursor: pointer; }
+  :where(a, button, select, summary):focus-visible {
+    outline: 2px solid var(--color-chat-accent);
+    outline-offset: 3px;
+  }
+  :disabled { opacity: .5; cursor: default; }
+}
+
+.quiet, .primary, .stop, .icon-button {
+  @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-transparent px-3 text-sm font-semibold transition-colors;
+}
+.icon-button { @apply size-11 shrink-0 p-0 text-chat-muted enabled:hover:bg-chat-raised enabled:hover:text-chat-accent; }
+.quiet { @apply bg-transparent text-chat-muted hover:bg-chat-raised hover:text-chat-text; }
+.bordered { @apply border-chat-line bg-chat-panel; }
+.primary, .icon-button.primary { @apply bg-chat-accent text-white enabled:hover:bg-chat-accent-hover enabled:hover:text-white; }
+.stop, .icon-button.stop { @apply border-rose-200 bg-rose-50 text-rose-800 enabled:hover:bg-rose-100 enabled:hover:text-rose-900; }
+.delete-icon { @apply enabled:hover:bg-rose-100 enabled:hover:text-rose-800; }
+.select-field {
+  @apply relative min-w-0 max-w-full rounded-xl border border-chat-line bg-chat-bg text-chat-text transition-colors;
+}
+.select-field:has(button:enabled):hover { @apply border-chat-accent/45 bg-chat-raised/45; }
+.select-field:has(button:disabled) { @apply opacity-60; }
+.select-field-display { @apply flex min-h-11 w-full min-w-0 items-center gap-2 rounded-xl px-2 py-1 text-left; }
+.select-field-icon { @apply grid size-8 shrink-0 place-items-center rounded-lg bg-chat-raised text-chat-accent; }
+.select-field-label { @apply block text-[.6875rem] leading-4 font-medium text-chat-muted; }
+.select-field-value { @apply block truncate text-sm leading-4 font-semibold; }
+.select-dialog { @apply fixed inset-0 m-auto max-h-[min(75dvh,32rem)] w-[min(22rem,calc(100%-2rem))] overflow-hidden rounded-2xl border border-chat-line bg-chat-panel p-0 text-chat-text shadow-2xl; }
+.select-dialog::backdrop { @apply bg-[#241b38]/45; }
+.select-dialog-header { @apply flex items-center justify-between border-b border-chat-line px-4 py-1; }
+.select-dialog-header h2 { @apply text-base font-semibold; }
+.select-options { @apply m-0 max-h-[min(60dvh,26rem)] list-none overflow-auto p-2; }
+.select-option { @apply relative flex min-h-11 cursor-pointer items-center gap-3 rounded-xl px-3 py-2 text-sm text-chat-text hover:bg-chat-bg; }
+.select-option:has(input:checked) { @apply bg-chat-raised font-semibold text-chat-accent; }
+.select-option:has(input:focus-visible) { outline: 2px solid var(--color-chat-accent); outline-offset: -2px; }
+.select-option input { @apply absolute size-px opacity-0; }
+.select-option span { @apply min-w-0 flex-1 wrap-anywhere; }
+.select-check { @apply invisible shrink-0; }
+.select-option:has(input:checked) .select-check { @apply visible; }
+.brand-mark { @apply grid size-9 shrink-0 place-items-center rounded-[.7rem] bg-chat-accent text-white; }
+.notice { @apply flex min-h-36 items-center justify-center gap-3 px-4 py-6; }
+.notice-icon { @apply grid size-11 shrink-0 place-items-center rounded-xl bg-chat-raised text-chat-accent; }
+.muted { @apply text-chat-muted; }
+.inline-error { @apply my-2 text-sm leading-relaxed text-rose-800 wrap-anywhere; }
+
+.confirm-dialog {
+  @apply fixed inset-0 m-auto max-h-[90dvh] overflow-auto rounded-2xl border border-chat-line bg-chat-panel p-5 text-chat-text shadow-2xl shadow-[#221736]/20;
+  width: min(calc(100% - 2rem), 26rem);
+}
+.confirm-dialog::backdrop { @apply bg-[#241b38]/45; }
+.confirm-dialog h2 { @apply mb-2 text-lg font-semibold tracking-tight; }
+.confirm-dialog p { @apply text-sm leading-relaxed text-chat-muted wrap-anywhere; }
+.dialog-actions { @apply mt-5 flex flex-wrap justify-end gap-2; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0s !important; animation-duration: 0s !important; }
+}

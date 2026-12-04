@@ -1,0 +1,49 @@
+cli_auth_credentials_store = "file"
+approval_policy = "never"
+default_permissions = "chatbox"
+web_search = "disabled"
+
+[shell_environment_policy]
+inherit = "core"
+
+[features]
+apps = false
+multi_agent_v2 = false
+
+[agents]
+enabled = false
+
+[projects."/runtime-data/output"]
+trust_level = "untrusted"
+
+[permissions.chatbox.filesystem]
+":root" = "deny"
+":minimal" = "read"
+":tmpdir" = "deny"
+":slash_tmp" = "deny"
+"/state" = "deny"
+"/app" = "deny"
+"/runtime-data" = "read"
+"/runtime-data/input" = "deny"
+"/runtime-data/output" = "write"
+"/chatbox-attachments" = "read"
+"/usr/local/bin" = "read"
+"/usr/local/lib" = "read"
+
+[permissions.chatbox.network]
+enabled = false
+
+[permissions.chatbox-guest.filesystem]
+":root" = "deny"
+":minimal" = "read"
+":tmpdir" = "deny"
+":slash_tmp" = "deny"
+"/state" = "deny"
+"/app" = "deny"
+"/runtime-data" = "deny"
+"/chatbox-attachments" = "read"
+"/usr/local/bin" = "read"
+"/usr/local/lib" = "read"
+
+[permissions.chatbox-guest.network]
+enabled = false

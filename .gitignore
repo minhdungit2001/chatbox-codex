@@ -1,0 +1,9 @@
+.env
+.venv/
+.cache/
+__pycache__/
+node_modules/
+dist/
+runtime-data/*
+!runtime-data/.gitkeep
+auth.json
