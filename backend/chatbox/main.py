@@ -5,9 +5,10 @@ import mimetypes
 import os
 import re
 import time
-from contextlib import asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager
 from pathlib import Path
 from secrets import token_urlsafe
+from tempfile import SpooledTemporaryFile
 from typing import Literal
 from urllib.parse import quote
 
@@ -23,25 +24,23 @@ from .codex import CodexError
 from .events import Changes
 from .files import (
     IMAGE_DECODERS, IMAGE_MIME, MAX_IMAGE_PIXELS, VIDEO_MIME, RuntimeFiles,
-    asset_mime, file_metadata, file_order, safe_filename,
+    asset_mime, file_metadata, file_order, raster_signature, safe_filename,
 )
+from .png import repack_png
 from .service import ChatService
 from .store import Store
 
 MAX_ATTACHMENTS = 4
 MAX_ATTACHMENT_BYTES = 1024 ** 3
 MAX_BODY_BYTES = MAX_ATTACHMENTS * MAX_ATTACHMENT_BYTES + 256 * 1024
-RENDERABLE_MIME = {"text/html", "image/svg+xml"}
-AGENT_PROMPTS = {
-    name: (Path(__file__).parent / "agents" / f"{name}.md").read_text(encoding="utf-8")
-    for name in ("interview", "editor", "teacher")
-}
+AGENT_SKILLS = {"interview", "editor", "teacher"}
 FILE_RENDER_POLICY = (
     "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
 )
-IMAGE_TYPES = {"PNG": "image/png", "JPEG": "image/jpeg", "MPO": "image/jpeg", "WEBP": "image/webp", "GIF": "image/gif"}
-IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".mpo", ".webp", ".gif", ".heic", ".heif"}
+IMAGE_TYPES = {"PNG": "image/png", "JPEG": "image/jpeg", "MPO": "image/jpeg", "WEBP": "image/webp",
+               "GIF": "image/gif", "TIFF": "image/tiff"}
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".mpo", ".webp", ".gif", ".tif", ".tiff", ".heic", ".heif"}
 IMAGE_UPLOAD_MIMES = {*IMAGE_TYPES.values(), "image/jpg", "image/pjpeg", "image/heic", "image/heif"}
 MODELS = json.loads(Path(__file__).with_name("models.json").read_text(encoding="utf-8"))
 PUBLIC_PATH = "/chat"
@@ -301,7 +300,7 @@ async def delete_session(session_id: str, request: Request):
     if service.active is not None or service.deleting:
         raise HTTPException(409, "Đợi tác vụ hiện tại hoàn tất rồi xóa phiên.")
     try:
-        await service.delete_session(session_id, session["thread_id"])
+        await service.delete_session(session_id, session["thread_id"], session["editor_thread_id"])
     except (CodexError, OSError) as exc:
         raise HTTPException(503, "Chưa xóa xong phiên. Hãy bấm Xóa lại trong Lịch sử.") from exc
     return {"deleted": True}
@@ -315,7 +314,7 @@ async def events(session_id: str, request: Request):
     )
 
 
-async def collect_attachments(uploads):
+async def collect_attachments(uploads: list[UploadFile], temporary_files: ExitStack):
     attachments = []
     for upload in uploads:
         if upload.size is None or upload.size > MAX_ATTACHMENT_BYTES:
@@ -326,11 +325,10 @@ async def collect_attachments(uploads):
         suffix = Path(name).suffix.lower()
         mime = "application/octet-stream"
         multiframe = False
-        has_jpeg_signature = content.startswith(b"\xff\xd8\xff")
         heif_brands = {b"heic", b"heix", b"hevc", b"hevx", b"mif1", b"msf1"}
         if content[4:8] == b"ftyp" and content[8:12] in heif_brands:
             raise HTTPException(422, f"«{name}» có nội dung HEIC/HEIF. Hãy xuất ảnh sang JPEG rồi gửi lại.")
-        if has_jpeg_signature or content.startswith((b"GIF87a", b"GIF89a")) or suffix in IMAGE_SUFFIXES or upload.content_type in IMAGE_UPLOAD_MIMES:
+        if raster_signature(content) or suffix in IMAGE_SUFFIXES or upload.content_type in IMAGE_UPLOAD_MIMES:
             try:
                 with Image.open(upload.file, formats=IMAGE_DECODERS) as image:
                     if image.width * image.height > MAX_IMAGE_PIXELS:
@@ -345,10 +343,22 @@ async def collect_attachments(uploads):
             except Image.DecompressionBombError as exc:
                 raise HTTPException(422, f"«{name}» vượt giới hạn 50 megapixel.") from exc
             except (OSError, ValueError) as exc:
-                raise HTTPException(422, f"Không đọc được «{name}». Tệp có thể bị hỏng hoặc có định dạng khác phần mở rộng. Hãy xuất lại dưới dạng JPEG, PNG, WebP hoặc GIF.") from exc
+                raise HTTPException(422, f"Không đọc được «{name}». Hãy kiểm tra tệp hoặc xuất lại dưới dạng JPEG, PNG, WebP, GIF hoặc TIFF.") from exc
         storage_name = safe_filename(name, suffix=suffix if mime in IMAGE_TYPES.values() else None, unique=True)
         await upload.seek(0)
-        attachments.append(({"id": storage_name, "name": name, "mime": mime, "multiframe": multiframe}, upload.file))
+        raw = upload.file
+        if mime == "image/png" and not multiframe:
+            candidate = temporary_files.enter_context(SpooledTemporaryFile(max_size=1024 ** 2))
+            if await run_in_threadpool(repack_png, upload.file, candidate):
+                candidate.seek(0)
+                raw = candidate
+            else:
+                candidate.close()
+            await upload.seek(0)
+        attachments.append((
+            {"id": storage_name, "name": name, "mime": mime, "multiframe": multiframe},
+            raw,
+        ))
     return attachments
 
 
@@ -360,8 +370,9 @@ async def create_turn(
     files: list[UploadFile] = File(default=[]),
     model: str | None = Form(default=None, max_length=256),
     agent: str = Form(default="default", max_length=32),
+    reference_path: str | None = Form(default=None, max_length=4096),
 ):
-    if agent != "default" and agent not in AGENT_PROMPTS:
+    if agent != "default" and agent not in AGENT_SKILLS:
         raise HTTPException(422, "Agent không khả dụng.")
     store, service = app.state.store, app.state.service
     visitor = request.state.visitor_id
@@ -375,27 +386,45 @@ async def create_turn(
         raise HTTPException(422, "Mỗi tin nhắn tối đa 4 tệp.")
     if await service.prepare(guest=request.state.public) != "ready":
         raise HTTPException(503, "Codex chưa sẵn sàng.")
-    uploads = await collect_attachments(files)
-    session = store.owned_session(session_id, visitor)
-    if session is None or session["deleting"]:
-        raise HTTPException(404, "Không tìm thấy phiên chat.")
-    if service.active is not None or service.deleting:
-        raise HTTPException(409, "Codex đang xử lý một yêu cầu khác.")
-    runtime = app.state.files
-    saved = []
-    accepted = False
-    try:
-        for attachment, content in uploads:
-            path = runtime.input_path(session_id, attachment["id"])
-            runtime.save(path, content)
-            saved.append(path)
-        service.start_turn(session_id, prompt, [attachment for attachment, _ in uploads], model,
-                           guest=request.state.public, agent_prompt=AGENT_PROMPTS.get(agent, ""))
-        accepted = True
-    finally:
-        if not accepted:
-            for path in saved:
-                runtime.delete(path)
+    with ExitStack() as temporary_files:
+        uploads = await collect_attachments(files, temporary_files)
+        session = store.owned_session(session_id, visitor)
+        if session is None or session["deleting"]:
+            raise HTTPException(404, "Không tìm thấy phiên chat.")
+        if service.active is not None or service.deleting:
+            raise HTTPException(409, "Codex đang xử lý một yêu cầu khác.")
+        runtime = app.state.files
+        if reference_path:
+            if agent != "editor":
+                raise HTTPException(422, "Chọn Editor để chỉnh tiếp ảnh.")
+            parts = reference_path.split("/")
+            if len(parts) < 3 or parts[1] != session_id:
+                raise HTTPException(404, "Không tìm thấy ảnh nguồn trong phiên này.")
+            try:
+                with runtime.open(reference_path) as stream:
+                    mime = raster_signature(stream.read(12)) or asset_mime(reference_path)
+            except OSError as exc:
+                raise HTTPException(404, "Không tìm thấy ảnh nguồn trong phiên này.") from exc
+            if mime not in IMAGE_MIME:
+                raise HTTPException(422, "Định dạng ảnh nguồn chưa được Editor hỗ trợ.")
+        saved = []
+        accepted = False
+        try:
+            for attachment, raw in uploads:
+                image_id = attachment["id"]
+                path = runtime.input_path(session_id, image_id)
+                runtime.save(path, raw)
+                saved.append(path)
+            service.start_turn(
+                session_id, prompt, [attachment for attachment, _ in uploads], model,
+                guest=request.state.public, skill_name=None if agent == "default" else agent,
+                reference_path=reference_path or None,
+            )
+            accepted = True
+        finally:
+            if not accepted:
+                for path in saved:
+                    runtime.delete(path)
     return get_snapshot(session_id, visitor)
 
 
@@ -419,6 +448,9 @@ async def attachment(session_id: str, image_id: str, request: Request, download:
         image = store.attachment(session_id, image_id)
         if image:
             path = RuntimeFiles.input_path(session_id, image_id)
+            mime = file_mime(path)
+            if mime.startswith("image/"):
+                return await compact_response(path, mime)
             return file_response(path, image["name"] if download else image_id, image["mime"], download=download)
     raise HTTPException(404, "Không tìm thấy tệp.")
 
@@ -430,7 +462,7 @@ def file_response(path: str, name: str, mime: str, *, download: bool, render: bo
         raise HTTPException(404, "Không tìm thấy tệp.") from exc
 
     video = mime in VIDEO_MIME.values()
-    inline = render or (not download and (mime in IMAGE_MIME or video))
+    inline = render or (not download and (mime.startswith("image/") or video))
     disposition = "inline" if inline else "attachment"
     headers = {"Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(name, safe='')}"}
     if render:
@@ -487,6 +519,13 @@ def require_file_scope(path: str, request: Request):
         raise HTTPException(404, "Không tìm thấy tệp.")
 
 
+def file_mime(path: str) -> str:
+    try:
+        return app.state.files.mime(path)
+    except OSError as exc:
+        raise HTTPException(404, "Không tìm thấy tệp.") from exc
+
+
 @api.get("/files")
 async def list_files(
     request: Request,
@@ -517,6 +556,7 @@ async def file_detail(request: Request, path: str = Query(max_length=4096)):
     try:
         with app.state.files.open(path) as stream:
             entry = file_metadata(path, os.fstat(stream.fileno()))
+            entry["mime"] = raster_signature(stream.read(12)) or entry["mime"]
     except OSError as exc:
         raise HTTPException(404, "Không tìm thấy tệp.") from exc
     if path.startswith("input/"):
@@ -527,7 +567,11 @@ async def file_detail(request: Request, path: str = Query(max_length=4096)):
 @api.get("/files/compact")
 async def compact_file(request: Request, path: str = Query(max_length=4096)):
     require_file_scope(path, request)
-    if asset_mime(path) not in IMAGE_MIME:
+    return await compact_response(path, file_mime(path))
+
+
+async def compact_response(path: str, mime: str):
+    if mime not in IMAGE_MIME:
         raise HTTPException(415, "Không có ảnh thu nhỏ cho tệp này.")
     try:
         async with app.state.compact_slots:
@@ -543,13 +587,28 @@ async def compact_file(request: Request, path: str = Query(max_length=4096)):
 async def file_content(request: Request, path: str = Query(max_length=4096), download: bool = False):
     require_file_scope(path, request)
     name = Path(path).name
-    return file_response(path, name, asset_mime(name), download=download,
+    mime = file_mime(path)
+    if mime.startswith("image/"):
+        return await compact_response(path, mime)
+    return file_response(path, name, mime, download=download,
                          byte_range=request.headers.get("range", ""))
+
+
+@api.get("/files/detail/content")
+async def detail_content(request: Request, path: str = Query(max_length=4096), download: bool = False):
+    require_file_scope(path, request)
+    mime = file_mime(path)
+    if not mime.startswith("image/"):
+        raise HTTPException(415, "Tệp này không phải ảnh.")
+    name = attachment_names().get(path, Path(path).name) if path.startswith("input/") else Path(path).name
+    return file_response(path, name, mime, download=download, render=mime == "image/svg+xml" and not download)
 
 
 @api.get("/files/preview")
 async def preview_file(request: Request, path: str = Query(max_length=4096)):
     require_file_scope(path, request)
+    if file_mime(path).startswith("image/"):
+        raise HTTPException(415, "Dùng trang chi tiết để xem ảnh gốc.")
     try:
         with app.state.files.open(path) as stream:
             content = stream.read(32769)
@@ -570,8 +629,8 @@ async def render_file(request: Request, path: str = Query(max_length=4096)):
     require_file_scope(path, request)
     name = Path(path).name
     mime = mimetypes.guess_type(name)[0]
-    if mime not in RENDERABLE_MIME:
-        raise HTTPException(415, "Không có bản xem trước dạng hình ảnh hoặc HTML cho tệp này.")
+    if mime != "text/html" or file_mime(path) != "text/html":
+        raise HTTPException(415, "Không có bản xem trước HTML cho tệp này.")
     return file_response(path, name, mime, download=False, render=True)
 
 

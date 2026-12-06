@@ -21,6 +21,7 @@ const paths = {
   chip: 'M7 7h10v10H7zM10 10h4v4h-4zM10 4v3m4-3v3m-4 10v3m4-3v3M4 10h3m-3 4h3m10-4h3m-3 4h3',
   document: 'M6 3h8l4 4v14H6zM14 3v5h4M9 12h6m-6 4h6',
   image: 'M4 4h16v16H4zM4 16l5-5 4 4 3-3 4 4M15 8h.01',
+  edit: 'M4 20h4L19 9l-4-4L4 16v4ZM13 7l4 4',
   download: 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
   refresh: 'M20 8a8 8 0 1 0 .1 8M20 4v4h-4',
   zoomIn: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14Zm5 12 4 4M8 11h6m-3-3v6',

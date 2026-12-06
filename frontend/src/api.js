@@ -13,14 +13,16 @@ export async function api(path, options) {
   return data
 }
 
-export function imageUrl(sessionId, imageId, download = false) {
-  return apiUrl(`/sessions/${sessionId}/images/${imageId}${download ? '?download=true' : ''}`)
-}
-
 export function fileUrl(path, download = false) {
   const query = new URLSearchParams({ path })
   if (download) query.set('download', 'true')
   return apiUrl(`/files/content?${query}`)
+}
+
+export function imageDetailContentUrl(path, download = false) {
+  const query = new URLSearchParams({ path })
+  if (download) query.set('download', 'true')
+  return apiUrl(`/files/detail/content?${query}`)
 }
 
 export function filePreviewUrl(path) {

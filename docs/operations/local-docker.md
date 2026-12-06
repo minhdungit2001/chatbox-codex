@@ -34,9 +34,11 @@ Khi `/api/status` trả `codex: "ready"`, mở [ChatBox](http://127.0.0.1:8081),
 
 Cổng trên Windows mặc định là `8081`. Đặt `CHATBOX_PORT` trong `.env` nếu cần cổng khác và cập nhật cùng cổng đó ở Service URL của Cloudflare Tunnel. Cổng trong container là `8000`.
 
-ChatBox lưu tệp gửi lên trong `runtime-data/input/<session_id>/`. Mỗi lượt có thư mục làm việc `runtime-data/output/<session_id>/<turn_id>/`. Khi sao lưu hoặc chuyển máy, lưu thêm cả hai thư mục `input` và `output` cùng các volume Docker.
+ChatBox lưu tệp gửi lên trong `runtime-data/input/<session_id>/` và kết quả công bố trong `runtime-data/output/<session_id>/<turn_id>/`. Editor dùng thư mục làm việc tạm trong container. Khi sao lưu hoặc chuyển máy, lưu thêm cả hai thư mục `input` và `output` cùng các volume Docker.
 
 ## Dựng lại, xem log và dừng
+
+Nhấp đúp **Build-Backend.cmd** sau khi sửa backend hoặc **Build-Frontend.cmd** sau khi sửa frontend. Cả hai dựng lại và chạy image chung của ứng dụng, tận dụng Docker cache, rồi kiểm tra trạng thái Codex. Cửa sổ giữ thông báo nếu có lỗi.
 
 Chạy từng lệnh khi cần từ thư mục dự án.
 
@@ -54,9 +56,10 @@ Xác thực và lịch sử được giữ trong các volume Docker sau khi dừ
 ### Quy tắc tệp đính kèm
 
 - Mỗi tin nhắn nhận tối đa 4 tệp, mỗi tệp tối đa 1 GB (1.073.741.824 byte). Yêu cầu tải lên cần có `Content-Length` hợp lệ và nằm trong tổng giới hạn cộng phần bao multipart. Proxy nằm trước ChatBox có thể áp dụng giới hạn thấp hơn.
-- Ảnh JPEG, MPO, PNG, WebP và GIF được kiểm tra bằng bộ giải mã. Kích thước ảnh tối đa 50 megapixel. Tệp HEIC/HEIF cần chuyển định dạng trước khi gửi. Tệp ảnh không đọc được sẽ bị từ chối.
+- Ảnh JPEG, MPO, PNG, WebP, GIF và TIFF được kiểm tra bằng bộ giải mã. Kích thước ảnh tối đa 50 megapixel. Tệp HEIC/HEIF cần chuyển định dạng trước khi gửi. Tệp ảnh không đọc được sẽ bị từ chối.
 - PNG, JPEG và WebP một khung hình được gửi trực tiếp cho Codex. Với ảnh nhiều khung và video, Codex nhận tệp gốc và có thể dùng Pillow, FFmpeg hoặc FFprobe để đọc khung hình, thông tin luồng và trích âm thanh. Chất lượng phân tích phụ thuộc vào codec và các khung được chọn.
-- Tệp khác vẫn có thể đính kèm để Codex đọc bằng công cụ. Mỗi lượt dùng bản sao của tệp gốc. Các tệp do Codex tạo được lưu trong thư mục kết quả của lượt.
+- Ô soạn hiện ảnh nhỏ ngay sau khi chọn hoặc dán. Nút × bỏ ảnh trước khi gửi. ChatBox lưu một bản raw đầy đủ trong `runtime-data/input`, dùng PNG nén lossless khi an toàn và nhỏ hơn. AI đọc bản sao nguyên byte từ kho raw. Trang danh sách và chat tải compact, còn trang chi tiết lấy ảnh raw từ `/api/files/detail/content`. [Sequence ChatBox](../architecture/sequence.md)
+- Tệp khác vẫn có thể đính kèm để Codex đọc bằng công cụ. Các tệp do Codex tạo được lưu trong thư mục kết quả của lượt.
 
 Tunnel trên máy trỏ `www.minhdungit.click` tới `http://127.0.0.1:8081`. Giữ giá trị Host mặc định để ChatBox nhận đúng hostname. Trang gốc `https://www.minhdungit.click/` chuyển tới `/chat/`.
 
@@ -91,7 +94,7 @@ Nếu Docker báo thiếu `dockerDesktopLinuxEngine` hoặc trình duyệt khôn
 
 ## Kiểm tra luồng đầy đủ
 
-Để kiểm tra phân trang và ảnh, mở **Tệp** với thư mục có hơn 20 mục. Trong DevTools, kiểm tra request đầu tiên trả tối đa 20 mục và cuộn đến cuối để tải trang tiếp theo. Ảnh thu nhỏ gọi `/api/files/compact`. Khi chọn tệp, kiểm tra `/api/files/detail` và request nội dung ảnh gốc. Với phiên có hơn 20 lượt, cuộn lên đầu khung chat để tải lượt cũ hơn. Có thể xóa bộ nhớ đệm `runtime-data/compact` khi ứng dụng đã dừng. Backend tạo lại ảnh xem trước khi cần.
+Để kiểm tra phân trang và ảnh, mở **Tệp** với thư mục có hơn 20 mục. Trong DevTools, kiểm tra request đầu tiên trả tối đa 20 mục và cuộn đến cuối để tải trang tiếp theo. Ảnh thu nhỏ gọi `/api/files/compact`. Khi chọn ảnh, kiểm tra metadata ở `/api/files/detail` và ảnh raw ở `/api/files/detail/content`. Với phiên có hơn 20 lượt, cuộn lên đầu khung chat để tải lượt cũ hơn. Có thể xóa bộ nhớ đệm `runtime-data/compact` khi ứng dụng đã dừng. Backend tạo lại ảnh xem trước khi cần.
 
 1. Tạo một phiên và gửi `Hãy nhớ mã thử nghiệm 4821.` Mở phiên khác và kiểm tra phiên thứ nhất vẫn còn trong lịch sử.
 2. Chọn một ảnh PNG hoặc JPEG, dán thêm một ảnh từ clipboard và hỏi Codex mô tả cả hai. Kiểm tra hình và phản hồi được lưu. Gửi tiếp một lượt yêu cầu đọc kích thước ảnh gốc bằng lệnh để kiểm tra ảnh đính kèm của lượt trước vẫn đọc được.
@@ -99,4 +102,5 @@ Nếu Docker báo thiếu `dockerDesktopLinuxEngine` hoặc trình duyệt khôn
 4. Gửi một yêu cầu dài rồi bấm **Dừng**. Đợi trạng thái thay đổi rồi thử gửi thêm một lượt.
 5. Chạy `docker compose up -d --force-recreate`. Mở lại phiên đầu và hỏi mã thử nghiệm. Kiểm tra Codex trả lời đúng từ cùng thread và ảnh của lượt trước vẫn hiển thị.
 6. Mở trang bằng hostname local và kiểm tra một yêu cầu mang Origin khác bị từ chối với HTTP 403.
+7. Chọn **Editor**, mở một ảnh trong chat và dùng **Chỉnh tiếp ảnh này**. Kiểm tra đúng nguồn raw, có một lần gọi GPT Image, ảnh raw ở trang chi tiết và WebP trong chat. Khi kích thước thực khác yêu cầu, xác minh ảnh vẫn hiển thị với lưu ý bên dưới.
 

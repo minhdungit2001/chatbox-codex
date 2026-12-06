@@ -9,14 +9,6 @@ export const IconButton = forwardRef(function IconButton({ icon, label, classNam
   )
 })
 
-export function DownloadLink({ href, label, className = '' }) {
-  return (
-    <a href={href} className={`icon-button ${className}`} aria-label={label} title={label}>
-      <Icon name="download" />
-    </a>
-  )
-}
-
 export function SelectField({ label, icon, options, value, onChange, disabled, placeholder }) {
   const selectedLabel = options.find(option => option.value === value)?.label
   const [open, setOpen] = useState(false)

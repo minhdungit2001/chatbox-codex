@@ -33,9 +33,9 @@
 .stop, .icon-button.stop { @apply border-rose-200 bg-rose-50 text-rose-800 enabled:hover:bg-rose-100 enabled:hover:text-rose-900; }
 .delete-icon { @apply enabled:hover:bg-rose-100 enabled:hover:text-rose-800; }
 .select-field {
-  @apply relative min-w-0 max-w-full rounded-xl border border-chat-line bg-chat-bg text-chat-text transition-colors;
+  @apply relative min-w-0 max-w-full rounded-xl bg-chat-bg text-chat-text transition-colors;
 }
-.select-field:has(button:enabled):hover { @apply border-chat-accent/45 bg-chat-raised/45; }
+.select-field:has(button:enabled):hover { @apply bg-chat-raised/45; }
 .select-field:has(button:disabled) { @apply opacity-60; }
 .select-field-display { @apply flex min-h-11 w-full min-w-0 items-center gap-2 rounded-xl px-2 py-1 text-left; }
 .select-field-icon { @apply grid size-8 shrink-0 place-items-center rounded-lg bg-chat-raised text-chat-accent; }

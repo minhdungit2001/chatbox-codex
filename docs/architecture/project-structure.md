@@ -7,6 +7,8 @@ ChatBox/
 ├── Dockerfile
 ├── compose.yaml
 ├── Start-ChatBox.cmd        # Mở ChatBox bằng nhấp đúp trên Windows
+├── Build-Backend.cmd        # Dựng lại sau khi sửa backend
+├── Build-Frontend.cmd       # Dựng lại sau khi sửa frontend
 ├── backend/
 │   ├── requirements.txt
 │   └── chatbox/
@@ -38,8 +40,13 @@ ChatBox/
 │   ├── start.sh
 │   └── import_auth.py
 ├── scripts/
+│   ├── build-chatbox.ps1
 │   ├── import-codex-auth.ps1
 │   └── start-chatbox.ps1
+├── skills/                   # Codex skill được gọi từ bộ chọn Agent
+│   ├── editor/
+│   ├── interview/
+│   └── teacher/
 ├── runtime-data/
 │   ├── input/              # Được tạo khi backend khởi động
 │   ├── output/             # Thư mục kết quả theo phiên và lượt
@@ -48,7 +55,9 @@ ChatBox/
     ├── README.md
     ├── architecture/
     │   ├── design.md
-    │   └── project-structure.md
+    │   ├── image-flow-preview.png
+    │   ├── project-structure.md
+    │   └── sequence.md
     ├── changelog/
     │   └── README.md
     ├── development/

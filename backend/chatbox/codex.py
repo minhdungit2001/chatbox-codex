@@ -29,7 +29,8 @@ class CodexClient:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
-            limit=16 * 1024 * 1024,
+            # A 32 MiB inline image expands to about 43 MiB in JSON/base64.
+            limit=48 * 1024 * 1024,
         )
         self.reader = asyncio.create_task(self._read(self.process))
         try:
@@ -127,10 +128,12 @@ class CodexClient:
                 return models
             params["cursor"] = cursor
 
-    async def open_thread(self, thread_id, workspace: Path):
+    async def open_thread(self, thread_id, workspace: Path, *, developer_instructions: str | None = None):
         if thread_id in self.loaded:
             return thread_id
         params = {"cwd": str(workspace), "approvalPolicy": "never"}
+        if developer_instructions is not None:
+            params["developerInstructions"] = developer_instructions
         method = "thread/start"
         if thread_id is not None:
             method = "thread/resume"
@@ -138,18 +141,21 @@ class CodexClient:
         result = await self.request(method, params)
         profile = result.get("activePermissionProfile") or {}
         if self.expected_profile is not None and profile.get("id") != self.expected_profile:
-            raise CodexError("Codex chưa áp dụng quyền sandbox cho khách.")
+            raise CodexError("Codex chưa áp dụng quyền sandbox của lượt.")
         opened_id = result["thread"]["id"]
         if thread_id is not None and opened_id != thread_id:
             raise CodexError("Codex trả về sai mã phiên.")
         self.loaded.add(opened_id)
         return opened_id
 
+    async def release_thread(self, thread_id: str):
+        if thread_id in self.loaded:
+            await self.request("thread/unsubscribe", {"threadId": thread_id})
+            self.loaded.discard(thread_id)
+
     async def delete_thread(self, thread_id: str):
         params = {"threadId": thread_id}
-        if thread_id in self.loaded:
-            await self.request("thread/unsubscribe", params)
-            self.loaded.discard(thread_id)
+        await self.release_thread(thread_id)
         try:
             await self.request("thread/delete", params)
         except CodexError as exc:

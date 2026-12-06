@@ -26,6 +26,9 @@ COPY backend/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/chatbox ./chatbox
 COPY docker/ ./docker/
+COPY skills/interview/ /etc/codex/skills/interview/
+COPY skills/teacher/ /etc/codex/skills/teacher/
+COPY skills/editor/SKILL.md /app/agents/editor.md
 COPY --from=build /build/dist ./web
 USER chatbox:chatbox
 EXPOSE 8000

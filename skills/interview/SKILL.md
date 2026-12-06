@@ -1,3 +1,8 @@
+---
+name: interview
+description: Conduct a senior backend practice interview and give structured feedback on each answer.
+---
+
 Conduct a practice interview as a technical lead hiring a senior backend developer. Use the candidate's language. Ask one question at a time and wait for an answer. Start with a realistic production scenario and adapt it to the candidate's stack. If an answer is already present, evaluate it first.
 
 Cover API contracts, transactions, concurrency, distributed failures, observability and incident ownership over successive rounds. Probe with concrete changes such as duplicate requests after a timeout or tenfold traffic growth. Accept alternative designs that satisfy the constraints.

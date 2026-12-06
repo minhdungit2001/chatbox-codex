@@ -1,12 +1,12 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import models from '../../backend/chatbox/models.json'
-import { api, apiUrl, filePreviewUrl, fileUrl, imageUrl } from './api'
+import { api, apiUrl, filePreviewUrl } from './api'
 import { ConfirmDelete, LinkBrowserDialog } from './dialog'
-import { FilePreviewDialog, FilesPage, imagePreviewUrl, isPreviewImage } from './files'
+import { FilesPage, imagePreviewUrl, isPreviewImage } from './files'
 import { Icon } from './icons'
 import { PageTrigger, useOlderPages } from './paging'
-import { BrandMark, DownloadLink, IconButton, SelectField } from './ui'
+import { BrandMark, IconButton, SelectField } from './ui'
 import './styles.css'
 
 const readiness = {
@@ -30,11 +30,44 @@ const agents = [
   { value: 'teacher', label: 'English Teacher' },
 ]
 
-function Composer({ text, setText, inputRef, disabled, busy, canStop, model, onModelChange, onSend, onStop }) {
-  const [agent, setAgent] = useState(() => {
-    const saved = localStorage.getItem('chatbox-agent')
-    return agents.some(option => option.value === saved) ? saved : 'default'
-  })
+function ImagePreview({ src, alt, onLoad, onError, href, action }) {
+  const image = <img src={src} alt={alt} title={alt} loading="lazy" decoding="async" onLoad={onLoad} onError={onError} />
+  return <div className="image-preview">
+    {href ? <a href={href} target="_blank" rel="noopener" aria-label={`Xem ảnh ${alt}`}>{image}</a> : image}
+    {action}
+  </div>
+}
+
+function PendingAttachment({ file, disabled, onRemove }) {
+  const [preview, setPreview] = useState(null)
+  useEffect(() => {
+    if (!isPreviewImage({ path: file.name, mime: file.type })) {
+      setPreview(null)
+      return
+    }
+    const url = URL.createObjectURL(file)
+    setPreview(url)
+    return () => URL.revokeObjectURL(url)
+  }, [file])
+
+  return (
+    <li className={preview ? 'pending-image' : undefined}>
+      {preview ? (
+        <ImagePreview src={preview} alt={file.name} onError={() => setPreview(null)}
+          action={<IconButton icon="close" label={`Bỏ tệp ${file.name}`} disabled={disabled} onClick={onRemove} />} />
+      ) : (
+        <>
+          <Icon name="document" className="size-4 shrink-0 text-chat-accent" />
+          <span className="min-w-0 truncate" title={file.name}>{file.name}</span>
+        </>
+      )}
+      {!preview && <IconButton icon="close" label={`Bỏ tệp ${file.name}`} disabled={disabled} onClick={onRemove} />}
+    </li>
+  )
+}
+
+function Composer({ text, setText, inputRef, disabled, busy, canStop, model, onModelChange, agent, onAgentChange,
+  reference, onClearReference, onSend, onStop }) {
   const [files, setFiles] = useState([])
   const [fileError, setFileError] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -61,10 +94,11 @@ function Composer({ text, setText, inputRef, disabled, busy, canStop, model, onM
     submittingRef.current = true
     setSubmitting(true)
     try {
-      if (await onSend(text, files, agent)) {
+      if (await onSend(text, files, agent, reference)) {
         setText('')
         setFiles([])
         setFileError('')
+        onClearReference(reference)
       }
     } finally {
       submittingRef.current = false
@@ -74,15 +108,19 @@ function Composer({ text, setText, inputRef, disabled, busy, canStop, model, onM
 
   return (
     <form className="composer" onSubmit={event => { event.preventDefault(); void send() }}>
-      {files.length > 0 && (
+      {(reference || files.length > 0) && (
         <ul className="attachments">
-          {files.map((file, index) => (
-            <li key={`${file.name}-${index}`}>
-              <Icon name="document" className="size-4 shrink-0 text-chat-accent" />
-              <span className="min-w-0 truncate" title={file.name}>{file.name}</span>
-              <IconButton icon="close" label={`Bỏ tệp ${file.name}`}
-                disabled={submitting} onClick={() => setFiles(files.filter((_, i) => i !== index))} />
+          {reference && (
+            <li className="reference-attachment">
+              <ImagePreview src={imagePreviewUrl(reference)} alt={reference.name}
+                action={<IconButton icon="close" label="Bỏ ảnh nguồn" disabled={submitting}
+                  onClick={() => onClearReference(reference)} />} />
+              <span className="reference-details" title={reference.name}>{reference.name}</span>
             </li>
+          )}
+          {files.map((file, index) => (
+            <PendingAttachment key={`${file.name}-${index}`} file={file} disabled={submitting}
+              onRemove={() => setFiles(current => current.filter((_, i) => i !== index))} />
           ))}
         </ul>
       )}
@@ -90,7 +128,7 @@ function Composer({ text, setText, inputRef, disabled, busy, canStop, model, onM
         ref={inputRef}
         rows={2}
         aria-label="Tin nhắn cho Codex"
-        placeholder="Nhắn cho Codex…"
+        placeholder={reference ? 'Mô tả thay đổi bạn muốn thực hiện…' : 'Nhắn cho Codex…'}
         maxLength={30000}
         value={text}
         readOnly={submitting}
@@ -117,13 +155,12 @@ function Composer({ text, setText, inputRef, disabled, busy, canStop, model, onM
             event.target.value = ''
           }} />
         <IconButton icon="clip" label="Đính kèm tệp" onClick={() => picker.current.click()} disabled={submitting} />
-        <SelectField label="Agent" value={agent} disabled={busy || submitting} options={agents}
-          onChange={value => {
-            setAgent(value)
-            localStorage.setItem('chatbox-agent', value)
-          }} />
-        <SelectField label="Model" icon="chip" value={model} onChange={onModelChange}
-          options={models} disabled={busy || submitting} />
+        <SelectField label="Agent" value={agent} disabled={busy || submitting || !!reference} options={agents}
+          onChange={onAgentChange} />
+        {agent !== 'editor' && (
+          <SelectField label="Model" icon="chip" value={model} onChange={onModelChange}
+            options={models} disabled={busy || submitting} />
+        )}
         {canStop ? (
           <IconButton icon="stop" label="Dừng" className="stop composer-submit" onClick={onStop} />
         ) : (
@@ -150,17 +187,13 @@ function replyLinks(text, sessionId) {
   return results
 }
 
-function ReplyText({ text, links, outputs, onPreview }) {
+function ReplyText({ text, links }) {
   const parts = []
   let offset = 0
   for (const link of links) {
     parts.push(text.slice(offset, link.start))
     parts.push(
-      <a key={link.start} href={filePreviewUrl(link.path)} onClick={event => {
-        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-        event.preventDefault()
-        onPreview(outputs.get(link.path) || { path: link.path, name: link.path.split('/').at(-1) })
-      }}>{link.label}</a>,
+      <a key={link.start} href={filePreviewUrl(link.path)} target="_blank" rel="noopener">{link.label}</a>,
     )
     offset = link.end
   }
@@ -168,30 +201,35 @@ function ReplyText({ text, links, outputs, onPreview }) {
   return <div className="message-text">{parts}</div>
 }
 
-function ChatFile({ file, onImageLoad, onPreview }) {
+function ChatFile({ file, onImageLoad, onEditImage }) {
   const [imageFailed, setImageFailed] = useState(false)
   const image = isPreviewImage(file)
   const thumbnail = image && imagePreviewUrl(file)
+  const detailUrl = filePreviewUrl(file.path)
   return (
     <figure className={`chat-file ${image ? 'chat-file-image' : ''}`}>
       {thumbnail && !imageFailed && (
-        <button type="button" className="chat-file-visual" onClick={() => onPreview(file)} aria-label={`Xem ảnh ${file.name}`}>
-          <img src={thumbnail} alt={file.name} loading="lazy" decoding="async"
-            onLoad={onImageLoad} onError={() => setImageFailed(true)} />
-        </button>
+        <ImagePreview src={thumbnail} alt={file.name} href={detailUrl}
+          onLoad={onImageLoad} onError={() => setImageFailed(true)}
+          action={onEditImage && <IconButton icon="edit" className="chat-file-edit"
+            label={`Chỉnh sửa ảnh ${file.name}`} onClick={() => onEditImage(file)} />} />
       )}
       <figcaption className="chat-file-actions">
-        <button type="button" className="chat-file-name" title={file.name} onClick={() => onPreview(file)}>
+        <a className="chat-file-name" href={detailUrl} target="_blank" rel="noopener" title={file.name}>
           {(!thumbnail || imageFailed) && <Icon name={image ? 'image' : 'document'} className="size-4 shrink-0" />}
           <span className="truncate">{file.name}</span>
-        </button>
-        <DownloadLink href={file.downloadUrl || fileUrl(file.path, true)} label={`Tải ${file.name}`} />
+        </a>
+        {file.image_notes?.length > 0 && (
+          <div className="chat-file-notes" role="note" aria-label="Lưu ý về kết quả">
+            {file.image_notes.map(note => <p key={note}>{note}</p>)}
+          </div>
+        )}
       </figcaption>
     </figure>
   )
 }
 
-function TurnReply({ turn, sessionId, onImageLoad, onPreview }) {
+function TurnReply({ turn, sessionId, onImageLoad, onEditImage }) {
   const links = new Map()
   const outputs = new Map()
   const renamed = new Map()
@@ -239,7 +277,7 @@ function TurnReply({ turn, sessionId, onImageLoad, onPreview }) {
       <span className="speaker"><BrandMark />Codex</span>
       {entries.map(item => (
         item.type === 'message' ? (
-          <ReplyText key={item.id} text={item.text} links={links.get(item.id)} outputs={outputs} onPreview={onPreview} />
+          <ReplyText key={item.id} text={item.text} links={links.get(item.id)} />
         ) : item.type === 'group' ? (
           <ActivityGroup key={item.id} items={item.items} />
         ) : (
@@ -248,7 +286,7 @@ function TurnReply({ turn, sessionId, onImageLoad, onPreview }) {
       ))}
       {outputs.size > 0 && <div className="flex min-w-0 flex-wrap items-start gap-3">
         {[...outputs.values()].map(file => <ChatFile key={file.path} file={file}
-          onImageLoad={onImageLoad} onPreview={onPreview} />)}
+          onImageLoad={onImageLoad} onEditImage={onEditImage} />)}
       </div>}
       {turn.status === 'running' && <span className="muted" role="status">Đang xử lý…</span>}
       {turn.status === 'interrupted' && <span className="muted">Tác vụ đã dừng.</span>}
@@ -257,31 +295,44 @@ function TurnReply({ turn, sessionId, onImageLoad, onPreview }) {
   )
 }
 
+const toolLabels = {
+  'Tìm kiếm web': 'Web search',
+  'Xem ảnh': 'Image view',
+  'Tạo ảnh': 'Image generation',
+}
+
+function activityTitle(item) {
+  if (item.tool) return Object.hasOwn(toolLabels, item.tool) ? toolLabels[item.tool] : item.tool
+  if (item.type === 'command') return 'Shell command'
+  if (item.type === 'file' || item.type === 'fileChange') return 'File edit'
+  return 'Tool call'
+}
+
 function Activity({ item }) {
   const status = {
-    inProgress: { icon: 'progress', label: 'Đang xử lý' },
-    completed: { icon: 'check', label: 'Thành công' },
-    failed: { icon: 'close', label: 'Gặp lỗi' },
-    declined: { icon: 'close', label: 'Bị từ chối' },
+    inProgress: { icon: 'progress', label: 'Running' },
+    completed: { icon: 'check', label: 'Completed' },
+    failed: { icon: 'close', label: 'Failed' },
+    declined: { icon: 'close', label: 'Declined' },
   }[item.status]
-  const title = item.tool || (item.type === 'command' ? 'Chạy lệnh' : 'Chỉnh sửa tệp')
-  const icon = item.type === 'file' ? 'document' : item.type === 'command' ? 'terminal' : 'chip'
+  const title = activityTitle(item)
+  const icon = item.type === 'file' || item.type === 'fileChange' ? 'document' : item.type === 'command' ? 'terminal' : 'chip'
   const hasDetails = Boolean(item.text)
   const Container = hasDetails ? 'details' : 'div'
   const Header = hasDetails ? 'summary' : 'div'
   return (
     <Container className="activity">
       <Header className="activity-heading">
-        <span className="activity-icon"><Icon name={icon} className="size-4" /></span>
-        <span className="activity-title break-all">{title}
-          {item.purpose && <span className="activity-purpose">{item.purpose}</span>}
+        <span className="activity-icon"><Icon name={icon} className="size-3.5" /></span>
+        <span className="activity-title">
+          <span className="truncate" title={title}>{title}</span>
+          {item.purpose && <span className="activity-purpose" title={item.purpose}>{item.purpose}</span>}
         </span>
         {status ? (
           <span className={`activity-status ${item.status}`} role="img" aria-label={status.label} title={status.label}>
-            <Icon name={status.icon} className="size-4" />
+            <Icon name={status.icon} className="size-3.5" />
           </span>
         ) : <span className="activity-unknown">{item.status}</span>}
-        {hasDetails && <Icon name="chevron" className="activity-chevron size-4" />}
       </Header>
       {hasDetails && <pre>{item.text}</pre>}
     </Container>
@@ -291,23 +342,21 @@ function Activity({ item }) {
 function ActivityGroup({ items }) {
   const failed = items.some(item => item.status === 'failed' || item.status === 'declined')
   const running = items.some(item => item.status === 'inProgress')
-  const status = failed ? { icon: 'close', label: 'Có hoạt động gặp lỗi', className: 'failed' }
-    : running ? { icon: 'progress', label: 'Đang xử lý', className: 'inProgress' }
-      : { icon: 'check', label: 'Thành công', className: 'completed' }
+  const status = failed ? { icon: 'close', label: 'Some calls failed or were declined', className: 'failed' }
+    : running ? { icon: 'progress', label: 'Running', className: 'inProgress' }
+      : { icon: 'check', label: 'Completed', className: 'completed' }
+  const runningTools = running ? items.filter(item => item.status === 'inProgress').map(activityTitle).join(' · ') : ''
   return (
     <details className="activity activity-group">
       <summary>
-        <span className="activity-icon"><Icon name="terminal" className="size-4" /></span>
-        <span className="activity-title">{items.length} hoạt động
-          {running && <span className="activity-purpose">
-            {items.filter(item => item.status === 'inProgress').map(item =>
-              item.tool || (item.type === 'command' ? 'Chạy lệnh' : 'Chỉnh sửa tệp')).join(' · ')}
-          </span>}
+        <span className="activity-icon"><Icon name="terminal" className="size-3.5" /></span>
+        <span className="activity-title">
+          <span className="shrink-0">{items.length} tool calls</span>
+          {runningTools && <span className="activity-purpose" title={runningTools}>{runningTools}</span>}
         </span>
         <span className={`activity-status ${status.className}`} role="img" aria-label={status.label} title={status.label}>
-          <Icon name={status.icon} className="size-4" />
+          <Icon name={status.icon} className="size-3.5" />
         </span>
-        <Icon name="chevron" className="activity-chevron size-4" />
       </summary>
       <div className="activity-group-list">
         {items.map(item => <Activity key={item.id} item={item} />)}
@@ -316,8 +365,7 @@ function ActivityGroup({ items }) {
   )
 }
 
-function Conversation({ sessionId, snapshot, loading, onSuggestion }) {
-  const [previewFile, setPreviewFile] = useState(null)
+function Conversation({ sessionId, snapshot, loading, onSuggestion, onEditImage }) {
   const [scrollingUp, setScrollingUp] = useState(false)
   const scroll = useRef(null)
   const follow = useRef(true)
@@ -390,16 +438,14 @@ function Conversation({ sessionId, snapshot, loading, onSuggestion }) {
             {turn.images.length > 0 && <div className="image-grid">
               {turn.images.map(image => (
                 <ChatFile key={image.id}
-                  file={{ ...image, path: `input/${sessionId}/${image.id}`,
-                    imageSrc: imageUrl(sessionId, image.id), downloadUrl: imageUrl(sessionId, image.id, true) }}
-                  onImageLoad={scrollToLatest} onPreview={setPreviewFile} />
+                  file={{ ...image, path: `input/${sessionId}/${image.id}` }}
+                  onImageLoad={scrollToLatest} onEditImage={onEditImage} />
               ))}
             </div>}
           </div>
-          <TurnReply turn={turn} sessionId={sessionId} onImageLoad={scrollToLatest} onPreview={setPreviewFile} />
+          <TurnReply turn={turn} sessionId={sessionId} onImageLoad={scrollToLatest} onEditImage={onEditImage} />
         </article>
       ))}
-      {previewFile && <FilePreviewDialog file={previewFile} className="chat-file-dialog" onClose={() => setPreviewFile(null)} />}
     </div>
   )
 }
@@ -417,6 +463,10 @@ function App() {
   const [error, setError] = useState('')
   const [menu, setMenu] = useState(false)
   const [preferredModel, setPreferredModel] = useState(() => localStorage.getItem('chatbox-model'))
+  const [agent, setAgent] = useState(() => {
+    const saved = localStorage.getItem('chatbox-agent')
+    return agents.some(option => option.value === saved) ? saved : 'default'
+  })
   const [deleting, setDeleting] = useState(null)
   const [confirmSession, setConfirmSession] = useState(null)
   const [browser, setBrowser] = useState({ can_link: false, linked: false })
@@ -424,6 +474,7 @@ function App() {
   const [linkAction, setLinkAction] = useState(false)
   const [redeeming, setRedeeming] = useState(() => new URLSearchParams(location.hash.slice(1)).has('link'))
   const [draft, setDraft] = useState('')
+  const [reference, setReference] = useState(null)
   const drawer = useRef(null)
   const drawerToggle = useRef(null)
   const input = useRef(null)
@@ -538,6 +589,7 @@ function App() {
   }, [selected, redeeming])
 
   function select(id) {
+    if (id !== selected) setReference(null)
     setSelected(id)
     setMenu(false)
     setError('')
@@ -602,16 +654,22 @@ function App() {
     localStorage.setItem('chatbox-model', id)
   }
 
+  function changeAgent(value) {
+    setAgent(value)
+    localStorage.setItem('chatbox-agent', value)
+  }
+
   const model = models.find(option => option.value === preferredModel) || models[0]
 
-  async function send(text, files, agent) {
+  async function send(text, files, agent, source) {
     setError('')
     const sessionId = selected || (await newSession())?.id
     if (!sessionId) return false
     const form = new FormData()
     form.append('text', text)
     form.append('agent', agent)
-    form.append('model', model.value)
+    if (source) form.append('reference_path', source.path)
+    if (agent !== 'editor') form.append('model', model.value)
     files.forEach(file => form.append('files', file))
     try {
       const accepted = await api(`/sessions/${sessionId}/turns`, { method: 'POST', body: form })
@@ -650,7 +708,10 @@ function App() {
           <span>ChatBox</span>
           <IconButton icon="close" label="Đóng lịch sử" className="sidebar-close" onClick={() => setMenu(false)} />
         </div>
-        <button type="button" className="new-session" onClick={newSession}><Icon name="plus" />Phiên mới</button>
+        <div className="sidebar-actions">
+          <button type="button" className="new-session" onClick={newSession}><Icon name="plus" />Phiên mới</button>
+          <a href="files" className="icon-button bordered sidebar-files" aria-label="Tệp" title="Tệp"><Icon name="folder" /></a>
+        </div>
         {browser.can_link && <button type="button" className="quiet justify-start" disabled={linkAction} onClick={linkBrowser}>
           Dùng lịch sử trên web
         </button>}
@@ -691,10 +752,14 @@ function App() {
               <span className="dot" /> {readiness[status.codex] || readiness.offline}
             </span>
           </div>
-          <a href="files" className="quiet bordered header-files"><Icon name="folder" />Tệp</a>
         </header>
         <Conversation key={selected} sessionId={selected} snapshot={current}
           loading={!!selected && !current && !error}
+          onEditImage={file => {
+            changeAgent('editor')
+            setReference({ path: file.path, name: file.name })
+            input.current?.focus({ preventScroll: true })
+          }}
           onSuggestion={prompt => {
             setDraft(current => current ? `${current}\n${prompt}` : prompt)
             input.current?.focus({ preventScroll: true })
@@ -705,6 +770,9 @@ function App() {
           <Composer text={draft} setText={setDraft} inputRef={input}
             disabled={status.codex !== 'ready' || !!deleting} busy={running || busyElsewhere}
             canStop={running} model={model.value} onModelChange={changeModel}
+            agent={agent} onAgentChange={changeAgent}
+            reference={reference?.path.split('/')[1] === selected ? reference : null}
+            onClearReference={source => setReference(current => current === source ? null : current)}
             onSend={send} onStop={stop} />
           <p className="composer-hint">Enter để gửi <span aria-hidden="true">·</span> Shift + Enter để xuống dòng</p>
         </section>

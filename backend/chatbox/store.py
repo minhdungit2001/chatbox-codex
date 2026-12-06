@@ -45,7 +45,12 @@ class Store:
                 self.db.execute("ALTER TABLE sessions ADD COLUMN deleting INTEGER NOT NULL DEFAULT 0")
             if "visitor_id" not in columns:
                 self.db.execute("ALTER TABLE sessions ADD COLUMN visitor_id TEXT")
+            if "editor_thread_id" not in columns:
+                self.db.execute("ALTER TABLE sessions ADD COLUMN editor_thread_id TEXT")
             self.db.execute("CREATE INDEX IF NOT EXISTS sessions_visitor ON sessions(visitor_id)")
+            turn_columns = {row["name"] for row in self.db.execute("PRAGMA table_info(turns)")}
+            if "reference_path" not in turn_columns:
+                self.db.execute("ALTER TABLE turns ADD COLUMN reference_path TEXT")
             self.db.execute(
                 "UPDATE turns SET status = 'interrupted' WHERE status = 'running'"
             )
@@ -111,7 +116,7 @@ class Store:
         if session is None or session["deleting"]:
             return None
         rows = self.db.execute("""
-            SELECT rowid AS position, id, prompt, images, items, status, error, created_at
+            SELECT rowid AS position, id, prompt, images, items, status, error, created_at, reference_path
             FROM turns WHERE session_id = ? AND (? IS NULL OR rowid < ?)
             ORDER BY rowid DESC LIMIT ?
         """, (session_id, before, before, limit + 1)).fetchall()
@@ -126,11 +131,11 @@ class Store:
             "next": {"before": rows[limit - 1]["position"]} if len(rows) > limit else None,
         }
 
-    def bind_thread(self, session_id, thread_id):
+    def bind_thread(self, session_id, thread_id, *, editor: bool = False):
         with self.db:
-            self.db.execute(
-                "UPDATE sessions SET thread_id = ? WHERE id = ?", (thread_id, session_id)
-            )
+            statement = ("UPDATE sessions SET editor_thread_id = ? WHERE id = ?" if editor else
+                         "UPDATE sessions SET thread_id = ? WHERE id = ?")
+            self.db.execute(statement, (thread_id, session_id))
 
     def mark_deleting(self, session_id: str):
         with self.db:
@@ -148,6 +153,24 @@ class Store:
             "SELECT images FROM turns WHERE session_id = ? ORDER BY rowid", (session_id,)
         )
         return [image["id"] for row in rows for image in json.loads(row["images"])]
+
+    def recent_prompts(self, session_id: str) -> list[str]:
+        rows = self.db.execute("""
+            SELECT substr(prompt, 1, 1500) FROM turns
+            WHERE session_id = ? AND status = 'completed' AND prompt != ''
+            ORDER BY rowid DESC LIMIT 3
+        """, (session_id,))
+        return [row[0] for row in reversed(rows.fetchall())]
+
+    def recent_output_images(self, session_id: str, limit: int = 4) -> list[str]:
+        rows = self.db.execute("""
+            SELECT item.value FROM turns, json_each(turns.items) AS item
+            WHERE session_id = ? AND status = 'completed'
+                AND json_extract(item.value, '$.type') = 'output'
+                AND json_extract(item.value, '$.mime') IN ('image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/tiff')
+            ORDER BY turns.rowid DESC, item.key DESC LIMIT ?
+        """, (session_id, limit))
+        return [json.loads(row[0])["path"] for row in rows]
 
     def attachments(self):
         rows = self.db.execute("SELECT session_id, images FROM turns WHERE images != '[]'")
@@ -170,14 +193,14 @@ class Store:
                     self.db.execute("UPDATE turns SET images = ? WHERE id = ?", (json.dumps(remaining), row["id"]))
         self.on_change()
 
-    def create_turn(self, session_id, prompt, images):
+    def create_turn(self, session_id, prompt, images, reference_path: str | None = None):
         turn_id = uuid4().hex
         title = " ".join(prompt.split())[:72] or "Tin nhắn có tệp đính kèm"
         with self.db:
             self.db.execute("""
-                INSERT INTO turns (id, session_id, prompt, images, status, created_at)
-                VALUES (?, ?, ?, ?, 'running', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
-            """, (turn_id, session_id, prompt, json.dumps(images)))
+                INSERT INTO turns (id, session_id, prompt, images, status, created_at, reference_path)
+                VALUES (?, ?, ?, ?, 'running', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?)
+            """, (turn_id, session_id, prompt, json.dumps(images), reference_path))
             self.db.execute("""
                 UPDATE sessions SET
                     title = CASE WHEN (SELECT COUNT(*) FROM turns WHERE session_id = ?) = 1
@@ -188,9 +211,10 @@ class Store:
         self.on_change()
         return turn_id
 
-    def update_turn(self, turn_id, items, status="running", error=None):
+    def update_turn(self, turn_id, items, status="running", error=None, reference_path: str | None = None):
         with self.db:
             self.db.execute("""
-                UPDATE turns SET items = ?, status = ?, error = ? WHERE id = ?
-            """, (json.dumps(list(items.values()), ensure_ascii=False), status, error, turn_id))
+                UPDATE turns SET items = ?, status = ?, error = ?,
+                    reference_path = coalesce(?, reference_path) WHERE id = ?
+            """, (json.dumps(list(items.values()), ensure_ascii=False), status, error, reference_path, turn_id))
         self.on_change()
