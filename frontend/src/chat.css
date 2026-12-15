@@ -75,7 +75,7 @@ html:has(.layout), body:has(.layout) { @apply overflow-hidden overscroll-none; }
   @apply ml-auto w-fit max-w-[94%] rounded-2xl rounded-br-sm border border-chat-line bg-chat-raised px-4 py-2.5 text-chat-text sm:max-w-[82%];
 }
 .prompt:empty { display: none; }
-.reply { @apply grid min-w-0 gap-3 pt-5; }
+.reply { @apply grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 pt-5; }
 .speaker { @apply flex items-center gap-2 text-sm font-semibold; }
 .speaker .brand-mark { @apply size-8 bg-chat-raised text-chat-accent; }
 .speaker .brand-mark svg { @apply size-4; }
@@ -84,6 +84,7 @@ html:has(.layout), body:has(.layout) { @apply overflow-hidden overscroll-none; }
 .image-grid { @apply flex flex-wrap gap-2; }
 .prompt .message-text + .image-grid { @apply mt-2; }
 .activity { @apply w-fit min-w-0 max-w-full text-xs leading-4 text-chat-muted; }
+.activity[open] { width: min(100%, 42rem); }
 .activity summary, .activity-heading { @apply flex min-h-7 max-w-full list-none items-center gap-1.5 rounded-md px-1.5 py-0.5; }
 .activity summary { @apply cursor-pointer transition-colors hover:bg-chat-raised; }
 .activity summary::-webkit-details-marker { display: none; }
@@ -96,8 +97,11 @@ html:has(.layout), body:has(.layout) { @apply overflow-hidden overscroll-none; }
 .activity-status.failed, .activity-status.declined { @apply text-rose-700; }
 .activity-status.inProgress { @apply text-amber-700; }
 .activity-status.inProgress svg { animation: activity-spin 1.2s linear infinite; }
-.activity pre { @apply mt-0.5 mb-0 max-h-48 max-w-full overflow-auto rounded-md bg-chat-bg p-2 font-mono text-[.6875rem] leading-4 wrap-anywhere whitespace-pre-wrap text-chat-text; }
-.activity-group-list { @apply ml-3 grid min-w-0 gap-0.5 pl-2; }
+.activity pre {
+  @apply mt-0.5 mb-0 min-w-0 max-h-48 max-w-full overflow-auto overscroll-contain rounded-md bg-chat-bg p-2 font-mono text-[.6875rem] leading-4 wrap-anywhere whitespace-pre-wrap text-chat-text;
+  contain: inline-size;
+}
+.activity-group-list { @apply ml-3 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-0.5 pl-2; }
 @keyframes activity-spin { to { transform: rotate(360deg); } }
 .chat-file { @apply m-0 w-fit max-w-full overflow-hidden rounded-xl border border-chat-line bg-chat-panel; }
 .chat-file-image { @apply w-64; }
@@ -108,7 +112,9 @@ html:has(.layout), body:has(.layout) { @apply overflow-hidden overscroll-none; }
 .chat-file > .image-preview a { @apply block; }
 .chat-file > .image-preview img { @apply mx-auto h-auto; }
 .chat-file-actions { @apply min-w-0; }
-.chat-file-notes { @apply space-y-1 border-t border-chat-line px-2 py-2 text-xs text-chat-muted; }
+.chat-file-heading { @apply grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-1 pr-1.5; }
+.chat-file-rejected { @apply shrink-0 whitespace-nowrap rounded-full bg-amber-100 px-2 py-0.5 text-[.625rem] font-semibold text-amber-900; }
+.chat-file-notes { @apply space-y-1 border-t border-chat-line px-2 py-2 text-xs text-chat-muted wrap-anywhere; }
 .chat-file-name { @apply flex min-h-8 min-w-0 items-center gap-1.5 rounded-lg px-2 text-left text-xs text-chat-accent hover:bg-chat-raised; }
 .chat-file .chat-file-edit { @apply absolute top-1 right-1 size-9 min-h-9 rounded-lg border-0 bg-transparent text-white; filter: drop-shadow(0 1px 2px #000); }
 .chat-file .chat-file-edit:enabled:hover { @apply bg-black/60 text-white; }
@@ -122,7 +128,11 @@ html:has(.layout), body:has(.layout) { @apply overflow-hidden overscroll-none; }
 }
 .input-area > p { @apply mb-2 text-sm; }
 .composer {
-  @apply grid min-w-0 gap-1 rounded-[1.2rem] border border-chat-line bg-chat-panel p-2 shadow-[0_6px_22px_#2d1b5210] transition-colors focus-within:border-chat-accent/65 sm:rounded-[1.4rem] sm:p-3;
+  @apply relative grid min-w-0 gap-1 rounded-[1.2rem] border border-chat-line bg-chat-panel p-2 shadow-[0_6px_22px_#2d1b5210] transition-colors focus-within:border-chat-accent/65 sm:rounded-[1.4rem] sm:p-3;
+}
+.composer.file-hover { @apply border-chat-accent; }
+.composer-drop-hint {
+  @apply pointer-events-none absolute inset-1 z-10 grid place-items-center rounded-xl border border-dashed border-chat-accent bg-chat-panel/95 text-sm font-semibold text-chat-accent;
 }
 .composer textarea {
   @apply block w-full resize-none border-0 bg-transparent px-2 pt-1 text-base leading-6 text-chat-text outline-none;
@@ -142,6 +152,99 @@ html:has(.layout), body:has(.layout) { @apply overflow-hidden overscroll-none; }
 .attachments .reference-attachment { @apply flex-col items-start gap-1 border-0 bg-transparent p-0; }
 .reference-details { @apply block max-w-48 truncate text-xs font-medium text-chat-muted; }
 .attachments .pending-image { @apply shrink-0 border-0 bg-transparent p-0; }
+.attachments li:has(.attachment-region-actions) { @apply flex-col items-start; }
+.attachment-region-actions { @apply flex flex-wrap gap-1; }
+.attachment-region-actions button { @apply size-9; }
+.attachment-region-role { @apply w-full text-xs text-chat-muted; }
+.attachment-region-actions [aria-pressed="true"] { @apply border border-chat-accent text-chat-accent; }
+
+.confirm-dialog.edit-region-dialog { width: min(92vw, 52rem); max-width: none; }
+.edit-region-tools { @apply my-3 flex flex-wrap items-center gap-2; }
+.edit-region-tools label { @apply flex items-center gap-2 text-sm; }
+.edit-region-tools [aria-pressed="true"] { @apply border border-chat-accent text-chat-accent; }
+.paint-stage { overflow: hidden; touch-action: none; }
+.edit-region-frame { position: relative; width: fit-content; margin-inline: auto; }
+.edit-region-frame img { display: block; max-width: 100%; max-height: 58dvh; }
+.edit-region-frame canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: .55;
+  touch-action: none;
+  cursor: none;
+}
+.edit-region-cursor-layer { @apply pointer-events-none absolute inset-0 overflow-hidden; }
+.edit-region-cursor {
+  @apply absolute aspect-square -translate-x-1/2 -translate-y-1/2 rounded-full border border-white;
+  box-shadow: 0 0 0 1px #15151c;
+  background: rgb(255 40 118 / 20%);
+}
+.edit-region-cursor.erase { @apply border-dashed; background: rgb(255 255 255 / 15%); }
+.expansion-controls { @apply my-2 flex flex-wrap items-center gap-x-4 gap-y-1; }
+.expansion-controls label { @apply flex min-w-0 items-center gap-2 text-sm; }
+.expansion-ratios { @apply flex items-center gap-1 rounded-xl bg-chat-raised p-1; }
+.expansion-ratios button { @apply min-h-8 border border-transparent px-3 text-xs font-semibold; }
+.expansion-ratios [aria-pressed="true"] { @apply border-chat-line bg-chat-panel text-chat-accent; }
+.expansion-stage { @apply grid min-h-0 min-w-0 place-items-center; container-type: size; height: min(50dvh, 32rem); }
+.expansion-preview {
+  @apply relative overflow-hidden rounded-md bg-chat-raised ring-1 ring-chat-line;
+  width: min(100cqw, calc(100cqh * var(--canvas-ratio)));
+  aspect-ratio: var(--canvas-ratio);
+  touch-action: none;
+}
+.expansion-preview img {
+  @apply absolute block;
+  left: var(--photo-left);
+  top: var(--photo-top);
+  width: var(--photo-width);
+  height: var(--photo-height);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.expansion-preview img.dragging { cursor: grabbing; }
+.expansion-preview img:focus-visible { outline-offset: -2px; }
+.expansion-edge-overlay {
+  @apply pointer-events-none absolute;
+  left: var(--photo-left);
+  top: var(--photo-top);
+  width: var(--photo-width);
+  height: var(--photo-height);
+}
+.expansion-edge-overlay span { @apply absolute bg-pink-500/45; }
+.expansion-edge-overlay .left { @apply inset-y-0 left-0; width: var(--edge-x); }
+.expansion-edge-overlay .right { @apply inset-y-0 right-0; width: var(--edge-x); }
+.expansion-edge-overlay .top { @apply inset-x-0 top-0; height: var(--edge-y); }
+.expansion-edge-overlay .bottom { @apply inset-x-0 bottom-0; height: var(--edge-y); }
+.expansion-grid {
+  @apply pointer-events-none absolute inset-0;
+  background:
+    linear-gradient(90deg, transparent calc(33.333% - 1px), #fff9 33.333%, #23213680 calc(33.333% + 1px), transparent calc(33.333% + 2px)),
+    linear-gradient(90deg, transparent calc(66.667% - 1px), #fff9 66.667%, #23213680 calc(66.667% + 1px), transparent calc(66.667% + 2px)),
+    linear-gradient(transparent calc(33.333% - 1px), #fff9 33.333%, #23213680 calc(33.333% + 1px), transparent calc(33.333% + 2px)),
+    linear-gradient(transparent calc(66.667% - 1px), #fff9 66.667%, #23213680 calc(66.667% + 1px), transparent calc(66.667% + 2px));
+}
+.expansion-size { @apply self-center pr-2; }
+@media (max-width: 640px), (pointer: coarse) and (max-height: 600px) {
+  .confirm-dialog.edit-region-dialog[open] {
+    @apply fixed inset-0 m-0 flex w-full max-w-none flex-col gap-2 overflow-hidden rounded-none border-0;
+    height: 100dvh;
+    max-height: none;
+    padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+      max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  }
+  .edit-region-dialog h2 { @apply mb-0; }
+  .edit-region-tools { @apply my-0; }
+  .edit-region-stage {
+    @apply grid min-h-0 min-w-0 flex-1 place-items-center;
+    container-type: size;
+  }
+  .expansion-stage { height: auto; }
+  .expansion-controls { @apply my-0; }
+  .edit-region-stage .edit-region-frame img { max-width: 100cqw; max-height: 100cqh; }
+  .edit-region-dialog .dialog-actions { @apply mt-0 shrink-0; }
+}
 .attachments .image-preview img { @apply h-36 w-auto max-w-48 rounded-lg object-contain; }
 .attachments .image-preview .icon-button { @apply absolute top-1 right-1 size-6 min-h-6 rounded-full border-0 bg-black/60 text-white hover:bg-black/80; }
 .attachments .image-preview .icon-button svg { @apply size-3.5; }

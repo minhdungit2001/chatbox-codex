@@ -31,6 +31,24 @@ function FileThumbnail({ file }) {
   )
 }
 
+function DetailBackLink({ backUrl, text = false }) {
+  function goBack(event) {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
+        !document.referrer || history.length < 2) return
+    const previous = new URL(document.referrer)
+    const target = new URL(backUrl)
+    target.hash = ''
+    if (previous.href === target.href) {
+      event.preventDefault()
+      history.back()
+    }
+  }
+
+  return <a className={text ? 'quiet' : 'icon-button'} href={backUrl} aria-label="Quay lại" onClick={goBack}>
+    {text ? 'Quay lại' : <Icon name="back" />}
+  </a>
+}
+
 function FilePreview({ file, titleId, backUrl }) {
   const [videoFailed, setVideoFailed] = useState(false)
   const [preview, setPreview] = useState(null)
@@ -62,7 +80,7 @@ function FilePreview({ file, titleId, backUrl }) {
           ].filter(Boolean).join(' · ')}</p>
         </div>
         <a className="quiet" href={fileUrl(path, true)}>Tải tệp</a>
-        <a className="icon-button" href={backUrl} aria-label="Về danh sách tệp"><Icon name="back" /></a>
+        <DetailBackLink backUrl={backUrl} />
       </header>
       <div className="file-preview-content">
         {video ? (
@@ -87,28 +105,42 @@ function FilePreview({ file, titleId, backUrl }) {
 
 function ImageDetail({ file, backUrl }) {
   const [failed, setFailed] = useState(false)
-  const tiff = file.mime === 'image/tiff'
-  const source = tiff ? imagePreviewUrl(file) : imageDetailContentUrl(file.path)
   return (
     <main>
-      <header className="file-preview-heading file-preview-actions">
+      <header className="file-preview-heading">
         <h2 className="truncate" title={file.name}>{file.name}</h2>
-        <a className="quiet" href={imageDetailContentUrl(file.path, true)}>Tải ảnh gốc</a>
-        <a className="icon-button" href={backUrl} aria-label="Về danh sách tệp"><Icon name="back" /></a>
+        <DetailBackLink backUrl={backUrl} />
       </header>
-      {failed ? <p role="alert" className="file-preview-status">Không hiển thị được ảnh. Bạn có thể thử tải ảnh gốc.</p> : (
-        <img className={tiff ? 'file-preview-image' : 'raw-image-fit'} src={source} alt={file.name}
+      {failed ? <p role="alert" className="file-preview-status">Trình duyệt không hiển thị được ảnh gốc này.</p> : (
+        <img className="raw-image-fit" src={imageDetailContentUrl(file.path)} alt={file.name}
           decoding="async" onError={() => setFailed(true)} />
       )}
     </main>
   )
 }
 
-function FileDetailPage({ path }) {
+function detailReturnUrl(path, from) {
+  const files = new URL('files', document.baseURI)
+  const home = new URL('./', files)
+  if (from?.startsWith('/')) {
+    try {
+      const previous = new URL(from, home)
+      if (previous.origin === home.origin && (
+        previous.pathname === home.pathname ||
+        (previous.pathname === files.pathname && !previous.searchParams.has('path'))
+      )) return previous.href
+    } catch {
+      // A direct or invalid detail URL uses the file catalog.
+    }
+  }
+  files.searchParams.set('root', path.startsWith('output/') ? 'output' : 'input')
+  return files.href
+}
+
+function FileDetailPage({ path, from }) {
   const [detail, setDetail] = useState(null)
   const titleId = useId()
-  const backUrl = new URL('files', document.baseURI)
-  backUrl.searchParams.set('root', path.startsWith('output/') ? 'output' : 'input')
+  const backUrl = detailReturnUrl(path, from)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -122,14 +154,14 @@ function FileDetailPage({ path }) {
   }, [path])
 
   if (detail?.file && isPreviewImage(detail.file)) {
-    return <ImageDetail key={path} file={detail.file} backUrl={backUrl.href} />
+    return <ImageDetail key={path} file={detail.file} backUrl={backUrl} />
   }
 
   return (
     <main>
-      {detail?.file ? <FilePreview file={detail.file} titleId={titleId} backUrl={backUrl.href} /> : (
+      {detail?.file ? <FilePreview file={detail.file} titleId={titleId} backUrl={backUrl} /> : (
         <div className="p-3">
-          <a className="quiet" href={backUrl.href}>Về danh sách tệp</a>
+          <DetailBackLink backUrl={backUrl} text />
           {detail?.error ? <p role="alert" className="inline-error">{detail.error}</p>
             : <p role="status" className="muted">Đang tải chi tiết…</p>}
         </div>
@@ -141,7 +173,7 @@ function FileDetailPage({ path }) {
 export function FilesPage() {
   const query = new URLSearchParams(window.location.search)
   const path = query.get('path')
-  return path ? <FileDetailPage path={path} /> : <FileCatalog initialRoot={query.get('root')} />
+  return path ? <FileDetailPage path={path} from={query.get('from')} /> : <FileCatalog initialRoot={query.get('root')} />
 }
 
 function FileCatalog({ initialRoot }) {
@@ -249,7 +281,8 @@ function FileCatalog({ initialRoot }) {
             <ul className="file-list">
               {page?.items.map(file => (
                 <li key={file.path} className="file-row">
-                  <a className="file-select" href={filePreviewUrl(file.path)} target="_blank" rel="noopener" title={file.name}>
+                  <a className="file-select" href={filePreviewUrl(file.path)} referrerPolicy="same-origin"
+                    target={isPreviewImage(file) ? undefined : '_blank'} rel="noopener" title={file.name}>
                     <FileThumbnail file={file} />
                     <span className="file-summary">
                       <span className="truncate">{file.name}</span>

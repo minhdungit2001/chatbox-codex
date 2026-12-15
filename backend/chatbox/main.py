@@ -5,11 +5,11 @@ import mimetypes
 import os
 import re
 import time
-from contextlib import ExitStack, asynccontextmanager
+from base64 import b64decode, b64encode
+from contextlib import asynccontextmanager
 from pathlib import Path
 from secrets import token_urlsafe
-from tempfile import SpooledTemporaryFile
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Body, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
@@ -21,18 +21,18 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from .codex import CodexError
+from .editor import MAX_EDITOR_MASK_BYTES, prepare_editor_guide, read_expansion, read_region_mask
 from .events import Changes
 from .files import (
     IMAGE_DECODERS, IMAGE_MIME, MAX_IMAGE_PIXELS, VIDEO_MIME, RuntimeFiles,
     asset_mime, file_metadata, file_order, raster_signature, safe_filename,
 )
-from .png import repack_png
 from .service import ChatService
 from .store import Store
 
 MAX_ATTACHMENTS = 4
 MAX_ATTACHMENT_BYTES = 1024 ** 3
-MAX_BODY_BYTES = MAX_ATTACHMENTS * MAX_ATTACHMENT_BYTES + 256 * 1024
+MAX_BODY_BYTES = MAX_ATTACHMENTS * MAX_ATTACHMENT_BYTES + (MAX_ATTACHMENTS + 1) * MAX_EDITOR_MASK_BYTES + 256 * 1024
 AGENT_SKILLS = {"interview", "editor", "teacher"}
 FILE_RENDER_POLICY = (
     "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; "
@@ -314,7 +314,7 @@ async def events(session_id: str, request: Request):
     )
 
 
-async def collect_attachments(uploads: list[UploadFile], temporary_files: ExitStack):
+async def collect_attachments(uploads: list[UploadFile]):
     attachments = []
     for upload in uploads:
         if upload.size is None or upload.size > MAX_ATTACHMENT_BYTES:
@@ -346,18 +346,9 @@ async def collect_attachments(uploads: list[UploadFile], temporary_files: ExitSt
                 raise HTTPException(422, f"Không đọc được «{name}». Hãy kiểm tra tệp hoặc xuất lại dưới dạng JPEG, PNG, WebP, GIF hoặc TIFF.") from exc
         storage_name = safe_filename(name, suffix=suffix if mime in IMAGE_TYPES.values() else None, unique=True)
         await upload.seek(0)
-        raw = upload.file
-        if mime == "image/png" and not multiframe:
-            candidate = temporary_files.enter_context(SpooledTemporaryFile(max_size=1024 ** 2))
-            if await run_in_threadpool(repack_png, upload.file, candidate):
-                candidate.seek(0)
-                raw = candidate
-            else:
-                candidate.close()
-            await upload.seek(0)
         attachments.append((
             {"id": storage_name, "name": name, "mime": mime, "multiframe": multiframe},
-            raw,
+            upload.file,
         ))
     return attachments
 
@@ -371,6 +362,11 @@ async def create_turn(
     model: str | None = Form(default=None, max_length=256),
     agent: str = Form(default="default", max_length=32),
     reference_path: str | None = Form(default=None, max_length=4096),
+    editor_mask: UploadFile | None = File(default=None),
+    mask_attachment: int | None = Form(default=None, ge=0, lt=MAX_ATTACHMENTS),
+    expand_canvas: str | None = Form(default=None, max_length=96),
+    donor_attachment: Annotated[list[int], Form()] = [],
+    donor_mask: Annotated[list[UploadFile], File()] = [],
 ):
     if agent != "default" and agent not in AGENT_SKILLS:
         raise HTTPException(422, "Agent không khả dụng.")
@@ -379,53 +375,182 @@ async def create_turn(
     session = store.owned_session(session_id, visitor)
     if session is None or session["deleting"]:
         raise HTTPException(404, "Không tìm thấy phiên chat.")
-    prompt = text.strip()
+    expanding = expand_canvas is not None
+    prompt = text.strip() or ("Mở rộng khung ảnh và tiếp nối cảnh ở các cạnh đã chọn." if expanding else "")
     if not prompt and not files:
         raise HTTPException(422, "Hãy nhập tin nhắn hoặc đính kèm tệp.")
     if len(files) > MAX_ATTACHMENTS:
         raise HTTPException(422, "Mỗi tin nhắn tối đa 4 tệp.")
+    has_base = bool(reference_path) or mask_attachment is not None
+    if ((reference_path and mask_attachment is not None)
+        or (mask_attachment is not None and (agent != "editor" or mask_attachment >= len(files)))
+        or ((editor_mask is not None or expanding) and (
+            agent != "editor" or not prompt or not has_base or (editor_mask is not None and expanding)
+        ))
+    ):
+        raise HTTPException(422, "Hãy chọn một ảnh nguồn và một chế độ chỉnh ảnh trong Editor.")
+    if (len(donor_attachment) != len(donor_mask) or len(donor_attachment) > MAX_ATTACHMENTS
+        or len(set(donor_attachment)) != len(donor_attachment)
+        or any(index < 0 or index >= len(files) or index == mask_attachment for index in donor_attachment)
+        or (donor_attachment and (agent != "editor" or not has_base or not text.strip()))
+    ):
+        raise HTTPException(422, "Hãy chọn ảnh nền, các vùng cần lấy từ ảnh khác và mô tả cách ghép.")
     if await service.prepare(guest=request.state.public) != "ready":
         raise HTTPException(503, "Codex chưa sẵn sàng.")
-    with ExitStack() as temporary_files:
-        uploads = await collect_attachments(files, temporary_files)
-        session = store.owned_session(session_id, visitor)
-        if session is None or session["deleting"]:
-            raise HTTPException(404, "Không tìm thấy phiên chat.")
-        if service.active is not None or service.deleting:
-            raise HTTPException(409, "Codex đang xử lý một yêu cầu khác.")
-        runtime = app.state.files
-        if reference_path:
-            if agent != "editor":
-                raise HTTPException(422, "Chọn Editor để chỉnh tiếp ảnh.")
-            parts = reference_path.split("/")
-            if len(parts) < 3 or parts[1] != session_id:
-                raise HTTPException(404, "Không tìm thấy ảnh nguồn trong phiên này.")
-            try:
-                with runtime.open(reference_path) as stream:
-                    mime = raster_signature(stream.read(12)) or asset_mime(reference_path)
-            except OSError as exc:
-                raise HTTPException(404, "Không tìm thấy ảnh nguồn trong phiên này.") from exc
-            if mime not in IMAGE_MIME:
-                raise HTTPException(422, "Định dạng ảnh nguồn chưa được Editor hỗ trợ.")
-        saved = []
-        accepted = False
+    if service.active is not None or service.deleting:
+        raise HTTPException(409, "Codex đang xử lý một yêu cầu khác.")
+    uploads = await collect_attachments(files)
+    runtime = app.state.files
+    selection = None
+    expansion = None
+    guide = None
+    payload = None
+    async def read_mask_file(upload: UploadFile) -> bytes:
+        content = await upload.read(MAX_EDITOR_MASK_BYTES + 1)
+        if len(content) > MAX_EDITOR_MASK_BYTES:
+            raise HTTPException(413, "Tệp vùng chỉnh vượt quá giới hạn 16 MB.")
+        return content
+
+    if editor_mask is not None:
+        payload = await read_mask_file(editor_mask)
+    retry_mask = b64encode(payload).decode("ascii") if payload is not None else None
+    if reference_path:
+        if agent != "editor":
+            raise HTTPException(422, "Chọn Editor để chỉnh tiếp ảnh.")
+        parts = reference_path.split("/")
+        if len(parts) < 3 or parts[1] != session_id:
+            raise HTTPException(404, "Không tìm thấy ảnh nguồn trong phiên này.")
         try:
-            for attachment, raw in uploads:
-                image_id = attachment["id"]
-                path = runtime.input_path(session_id, image_id)
-                runtime.save(path, raw)
-                saved.append(path)
-            service.start_turn(
-                session_id, prompt, [attachment for attachment, _ in uploads], model,
-                guest=request.state.public, skill_name=None if agent == "default" else agent,
-                reference_path=reference_path or None,
+            with runtime.open(reference_path) as stream:
+                mime = raster_signature(stream.read(12)) or asset_mime(reference_path)
+                if payload is not None:
+                    stream.seek(0)
+                    selection = await run_in_threadpool(read_region_mask, payload, stream)
+                elif expanding:
+                    stream.seek(0)
+                    expansion = await run_in_threadpool(read_expansion, expand_canvas, stream)
+                if selection is not None or expansion is not None:
+                    guide = await run_in_threadpool(prepare_editor_guide, stream, selection, expansion)
+        except OSError as exc:
+            raise HTTPException(404, "Không tìm thấy ảnh nguồn trong phiên này.") from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if mime not in IMAGE_MIME:
+            raise HTTPException(422, "Định dạng ảnh nguồn chưa được Editor hỗ trợ.")
+    elif mask_attachment is not None:
+        attachment, raw = uploads[mask_attachment]
+        try:
+            if expanding:
+                expansion = await run_in_threadpool(read_expansion, expand_canvas, raw)
+            elif payload is not None:
+                selection = await run_in_threadpool(read_region_mask, payload, raw)
+            else:
+                mime = raster_signature(raw.read(12)) or attachment["mime"]
+                raw.seek(0)
+                if mime not in IMAGE_MIME:
+                    raise ValueError("Định dạng ảnh nguồn chưa được Editor hỗ trợ.")
+            if selection is not None or expansion is not None:
+                guide = await run_in_threadpool(prepare_editor_guide, raw, selection, expansion)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        reference_path = runtime.input_path(session_id, attachment["id"])
+    donor_guides = {}
+    retry_donors = {}
+    for index, mask in zip(donor_attachment, donor_mask, strict=True):
+        attachment, raw = uploads[index]
+        payload = await read_mask_file(mask)
+        try:
+            donor_selection = await run_in_threadpool(read_region_mask, payload, raw)
+            path = runtime.input_path(session_id, attachment["id"])
+            donor_guides[path] = await run_in_threadpool(
+                prepare_editor_guide, raw, donor_selection, None,
             )
-            accepted = True
-        finally:
-            if not accepted:
-                for path in saved:
-                    runtime.delete(path)
+            retry_donors[path] = b64encode(payload).decode("ascii")
+        except ValueError as exc:
+            raise HTTPException(422, f"{attachment['name']}: {exc}") from exc
+    session = store.owned_session(session_id, visitor)
+    if session is None or session["deleting"]:
+        raise HTTPException(404, "Không tìm thấy phiên chat.")
+    if service.active is not None or service.deleting:
+        raise HTTPException(409, "Codex đang xử lý một yêu cầu khác.")
+    saved = []
+    accepted = False
+    try:
+        for attachment, raw in uploads:
+            image_id = attachment["id"]
+            path = runtime.input_path(session_id, image_id)
+            runtime.save(path, raw)
+            saved.append(path)
+        service.start_turn(
+            session_id, prompt, [attachment for attachment, _ in uploads], model,
+            guest=request.state.public, skill_name=None if agent == "default" else agent,
+            reference_path=reference_path or None, selection=selection, expansion=expansion, guide=guide,
+            donor_guides=donor_guides,
+            edit_retry=json.dumps({"expansion": expand_canvas, "mask": retry_mask, "donors": retry_donors})
+            if guide or donor_guides else None,
+        )
+        accepted = True
+    finally:
+        if not accepted:
+            for path in saved:
+                runtime.delete(path)
     return get_snapshot(session_id, visitor)
+
+
+@api.post("/sessions/{session_id}/turns/{turn_id}/retry-edit", status_code=202)
+async def retry_edit(session_id: str, turn_id: str, request: Request):
+    store, service, runtime = app.state.store, app.state.service, app.state.files
+    visitor = request.state.visitor_id
+    session = store.owned_session(session_id, visitor)
+    if session is None or session["deleting"]:
+        raise HTTPException(404, "Không tìm thấy phiên chat.")
+    previous = store.retry_edit(session_id, turn_id)
+    if previous is None:
+        raise HTTPException(404, "Không tìm thấy thiết lập chỉnh ảnh để thử lại.")
+    if await service.prepare(guest=request.state.public) != "ready":
+        raise HTTPException(503, "Codex chưa sẵn sàng.")
+    if service.active is not None or service.deleting:
+        raise HTTPException(409, "Codex đang xử lý một yêu cầu khác.")
+
+    settings = json.loads(previous["edit_retry"])
+    selection = expansion = guide = None
+    donors = {}
+    try:
+        with runtime.open(previous["reference_path"]) as raw:
+            if settings["expansion"] is not None:
+                expansion = await run_in_threadpool(read_expansion, settings["expansion"], raw)
+            elif settings["mask"] is not None:
+                selection = await run_in_threadpool(read_region_mask, b64decode(settings["mask"]), raw)
+            if selection is not None or expansion is not None:
+                guide = await run_in_threadpool(prepare_editor_guide, raw, selection, expansion)
+        for path, mask in settings["donors"].items():
+            with runtime.open(path) as raw:
+                donor_selection = await run_in_threadpool(read_region_mask, b64decode(mask), raw)
+                donors[path] = await run_in_threadpool(prepare_editor_guide, raw, donor_selection, None)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(422, "Ảnh nguồn hoặc vùng sửa của lượt này không còn dùng được.") from exc
+    session = store.owned_session(session_id, visitor)
+    if session is None or session["deleting"] or store.retry_edit(session_id, turn_id) is None:
+        raise HTTPException(404, "Không còn thiết lập chỉnh ảnh để thử lại.")
+    if service.active is not None or service.deleting:
+        raise HTTPException(409, "Codex đang xử lý một yêu cầu khác.")
+    service.start_turn(
+        session_id, previous["prompt"], json.loads(previous["images"]),
+        guest=request.state.public, skill_name="editor", reference_path=previous["reference_path"],
+        selection=selection, expansion=expansion, guide=guide, donor_guides=donors, edit_retry=previous["edit_retry"],
+    )
+    return get_snapshot(session_id, visitor)
+
+
+@api.get("/sessions/{session_id}/turns/{turn_id}/edit-preview")
+async def edit_preview(session_id: str, turn_id: str, request: Request):
+    store = app.state.store
+    session = store.owned_session(session_id, request.state.visitor_id)
+    if session is not None and not session["deleting"]:
+        preview = store.edit_preview(session_id, turn_id)
+        if preview is not None:
+            return Response(preview, media_type="image/webp", headers={"Cache-Control": "no-store"})
+    raise HTTPException(404, "Không tìm thấy bản xem trước chỉnh ảnh.")
 
 
 @api.post("/sessions/{session_id}/interrupt", status_code=202)
@@ -580,7 +705,7 @@ async def compact_response(path: str, mime: str):
         raise HTTPException(404, "Không tìm thấy tệp.") from exc
     except (OSError, ValueError, Image.DecompressionBombError) as exc:
         raise HTTPException(415, "Không tạo được ảnh thu nhỏ.") from exc
-    return Response(content, media_type="image/webp", headers={"Cache-Control": "private, no-cache"})
+    return Response(content, media_type="image/webp", headers={"Cache-Control": "no-store"})
 
 
 @api.get("/files/content")
@@ -646,6 +771,7 @@ async def delete_file(request: Request, path: str = Query(max_length=4096)):
     parts = path.split("/")
     if len(parts) == 3 and parts[0] == "input":
         app.state.store.forget_attachment(parts[1], parts[2])
+    app.state.store.forget_edit_previews(path)
     return {"deleted": True}
 
 

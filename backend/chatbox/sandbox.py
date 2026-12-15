@@ -6,8 +6,6 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
-from .files import COMPACT_ROOT
-
 logger = logging.getLogger(__name__)
 ATTACHMENTS = Path("/chatbox-attachments")
 
@@ -55,7 +53,7 @@ from pathlib import Path
 import socket
 import sys
 
-workspace_file, outside_file, input_file, compact_file, private_file, attachment_file, host, port = sys.argv[1:]
+workspace_file, outside_file, input_file, private_file, attachment_file, host, port = sys.argv[1:]
 path = Path(workspace_file)
 path.write_text("workspace check")
 assert path.read_text() == "workspace check"
@@ -78,7 +76,7 @@ except OSError:
 else:
     raise RuntimeError("Sandbox command can modify attachments")
 
-for protected_file in (private_file, input_file, compact_file):
+for protected_file in (private_file, input_file):
     for mode in ("rb", "r+b"):
         try:
             with open(protected_file, mode):
@@ -104,14 +102,12 @@ async def sandbox_ready(workspace, data_dir):
     public = output / f".probe-{token}"
     outside = workspace / f".probe-{token}"
     input_file = workspace / "input" / f".probe-{token}"
-    compact_file = workspace / COMPACT_ROOT / f".probe-{token}"
     attachment = ATTACHMENTS / f".probe-{token}"
     listener = None
     process = None
     try:
         private.write_text("private check")
         input_file.write_text("private input check")
-        compact_file.write_text("private preview check")
         attachment.write_text("attachment check")
         listener = await asyncio.start_server(
             lambda _, writer: writer.close(), "0.0.0.0", 0
@@ -125,7 +121,7 @@ async def sandbox_ready(workspace, data_dir):
         process = await asyncio.create_subprocess_exec(
             "codex", "sandbox", "-C", str(output), "-P", "chatbox",
             "--", sys.executable, "-c", PROBE,
-            str(public), str(outside), str(input_file), str(compact_file), str(private),
+            str(public), str(outside), str(input_file), str(private),
             str(attachment), host, str(port),
             cwd=output,
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE,
@@ -148,5 +144,4 @@ async def sandbox_ready(workspace, data_dir):
         public.unlink(missing_ok=True)
         outside.unlink(missing_ok=True)
         input_file.unlink(missing_ok=True)
-        compact_file.unlink(missing_ok=True)
         attachment.unlink(missing_ok=True)

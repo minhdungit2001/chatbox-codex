@@ -7,6 +7,7 @@ services:
     environment:
       CHATBOX_PUBLIC_HOST: ${CHATBOX_PUBLIC_HOST:-}
       CHATBOX_SHARED_HISTORY: ${CHATBOX_SHARED_HISTORY:-0}
+      CHATBOX_EDITOR_MAX_RETRIES: ${CHATBOX_EDITOR_MAX_RETRIES:-1}
     volumes:
       - ./runtime-data:/runtime-data
       - chat-data:/state/chat

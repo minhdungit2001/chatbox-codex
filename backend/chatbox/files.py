@@ -7,7 +7,6 @@ import stat
 import unicodedata
 from contextlib import contextmanager
 from datetime import UTC, datetime
-from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
@@ -16,7 +15,6 @@ from PIL import Image, ImageCms, ImageOps
 
 FILE_ROOTS = frozenset({"input", "output"})
 LEGACY_AI_INPUT_ROOT = "ai-input"
-COMPACT_ROOT = "compact"
 IMAGE_MIME = {"image/png", "image/jpeg", "image/webp", "image/gif", "image/tiff"}
 IMAGE_DECODERS = ("PNG", "JPEG", "WEBP", "GIF", "TIFF")
 PRIVATE_FILE_PREFIX = ".chatbox-"
@@ -100,7 +98,7 @@ def safe_filename(name: str, *, suffix: str | None = None, unique: bool = False)
 class RuntimeFiles:
     def __init__(self, workspace: Path):
         self.workspace = workspace
-        for root in (*FILE_ROOTS, COMPACT_ROOT):
+        for root in FILE_ROOTS:
             with self._directory([root], create=True):
                 pass
 
@@ -207,51 +205,14 @@ class RuntimeFiles:
                     os.unlink(name, dir_fd=folder)
             except FileNotFoundError:
                 pass
-        if len(parents) >= 2:
-            try:
-                with self._directory([COMPACT_ROOT, parents[1]]) as folder:
-                    os.unlink(self._compact_name(path), dir_fd=folder)
-            except OSError:
-                pass
-
-    @staticmethod
-    def _compact_name(path: str) -> str:
-        return sha256(path.encode()).hexdigest() + ".cache"
 
     def compact_image(self, path: str) -> bytes:
         with self.open(path) as source:
-            info = os.fstat(source.fileno())
-            version = sha256(
-                f"webp-480-75-v2:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}".encode()
-            ).digest()
-            with self._directory([COMPACT_ROOT, self._parts(path)[1]], create=True) as folder:
-                name = self._compact_name(path)
-                try:
-                    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
-                    with os.fdopen(fd, "rb") as cached:
-                        if stat.S_ISREG(os.fstat(fd).st_mode) and cached.read(len(version)) == version:
-                            return cached.read()
-                except FileNotFoundError:
-                    pass
-
-                content = encode_compact(source)
-                temporary = uuid4().hex
-                fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=folder)
-                try:
-                    with os.fdopen(fd, "wb") as cached:
-                        cached.write(version)
-                        cached.write(content)
-                    os.replace(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)
-                finally:
-                    try:
-                        os.unlink(temporary, dir_fd=folder)
-                    except FileNotFoundError:
-                        pass
-                return content
+            return encode_compact(source)
 
     def delete_session(self, session_id: str):
         _, name = self._parts(f"input/{session_id}")
-        for root in (*FILE_ROOTS, COMPACT_ROOT, LEGACY_AI_INPUT_ROOT):
+        for root in (*FILE_ROOTS, LEGACY_AI_INPUT_ROOT):
             if root not in FILE_ROOTS and not (self.workspace / root).exists():
                 continue
             with self._directory([root]) as folder:

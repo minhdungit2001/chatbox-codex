@@ -51,6 +51,12 @@ class Store:
             turn_columns = {row["name"] for row in self.db.execute("PRAGMA table_info(turns)")}
             if "reference_path" not in turn_columns:
                 self.db.execute("ALTER TABLE turns ADD COLUMN reference_path TEXT")
+            if "image_edit" not in turn_columns:
+                self.db.execute("ALTER TABLE turns ADD COLUMN image_edit TEXT")
+            if "edit_preview" not in turn_columns:
+                self.db.execute("ALTER TABLE turns ADD COLUMN edit_preview BLOB")
+            if "edit_retry" not in turn_columns:
+                self.db.execute("ALTER TABLE turns ADD COLUMN edit_retry TEXT")
             self.db.execute(
                 "UPDATE turns SET status = 'interrupted' WHERE status = 'running'"
             )
@@ -116,7 +122,8 @@ class Store:
         if session is None or session["deleting"]:
             return None
         rows = self.db.execute("""
-            SELECT rowid AS position, id, prompt, images, items, status, error, created_at, reference_path
+            SELECT rowid AS position, id, prompt, images, items, status, error, created_at, reference_path,
+                image_edit, edit_preview IS NOT NULL AS has_edit_preview, edit_retry IS NOT NULL AS can_retry_edit
             FROM turns WHERE session_id = ? AND (? IS NULL OR rowid < ?)
             ORDER BY rowid DESC LIMIT ?
         """, (session_id, before, before, limit + 1)).fetchall()
@@ -125,7 +132,9 @@ class Store:
                 key: session[key] for key in ("id", "title", "updated_at")
             },
             "turns": [
-                dict(row, images=json.loads(row["images"]), items=json.loads(row["items"]))
+                dict(row, images=json.loads(row["images"]), items=json.loads(row["items"]),
+                     image_edit=json.loads(row["image_edit"]) if row["image_edit"] else None,
+                     has_edit_preview=bool(row["has_edit_preview"]), can_retry_edit=bool(row["can_retry_edit"]))
                 for row in reversed(rows[:limit])
             ],
             "next": {"before": rows[limit - 1]["position"]} if len(rows) > limit else None,
@@ -162,15 +171,17 @@ class Store:
         """, (session_id,))
         return [row[0] for row in reversed(rows.fetchall())]
 
-    def recent_output_images(self, session_id: str, limit: int = 4) -> list[str]:
+    def recent_output_images(self, session_id: str, limit: int = 4) -> list[tuple[str, str | None]]:
         rows = self.db.execute("""
-            SELECT item.value FROM turns, json_each(turns.items) AS item
+            SELECT json_extract(item.value, '$.path'), json_extract(item.value, '$.source_image')
+            FROM turns, json_each(turns.items) AS item
             WHERE session_id = ? AND status = 'completed'
                 AND json_extract(item.value, '$.type') = 'output'
+                AND json_extract(item.value, '$.editor_rejected_attempt') IS NULL
                 AND json_extract(item.value, '$.mime') IN ('image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/tiff')
             ORDER BY turns.rowid DESC, item.key DESC LIMIT ?
         """, (session_id, limit))
-        return [json.loads(row[0])["path"] for row in rows]
+        return [(path, source) for path, source in rows if path]
 
     def attachments(self):
         rows = self.db.execute("SELECT session_id, images FROM turns WHERE images != '[]'")
@@ -190,17 +201,49 @@ class Store:
                 images = json.loads(row["images"])
                 remaining = [image for image in images if image["id"] != image_id]
                 if len(remaining) != len(images):
-                    self.db.execute("UPDATE turns SET images = ? WHERE id = ?", (json.dumps(remaining), row["id"]))
+                    self.db.execute("UPDATE turns SET images = ?, edit_retry = NULL WHERE id = ?",
+                                    (json.dumps(remaining), row["id"]))
         self.on_change()
 
-    def create_turn(self, session_id, prompt, images, reference_path: str | None = None):
+    def edit_preview(self, session_id: str, turn_id: str) -> bytes | None:
+        row = self.db.execute(
+            "SELECT edit_preview FROM turns WHERE session_id = ? AND id = ?", (session_id, turn_id),
+        ).fetchone()
+        return row["edit_preview"] if row else None
+
+    def retry_edit(self, session_id: str, turn_id: str):
+        return self.db.execute("""
+            SELECT prompt, images, reference_path, edit_retry
+            FROM turns
+            WHERE session_id = ? AND id = ? AND status != 'running' AND edit_retry IS NOT NULL
+        """, (session_id, turn_id)).fetchone()
+
+    def forget_edit_previews(self, path: str):
+        with self.db:
+            result = self.db.execute(
+                """UPDATE turns SET edit_preview = NULL, edit_retry = NULL
+                   WHERE (edit_preview IS NOT NULL OR edit_retry IS NOT NULL) AND (
+                       reference_path = ? OR EXISTS (
+                           SELECT 1 FROM json_each(image_edit, '$.donor_paths') WHERE value = ?
+                       )
+                   )""",
+                (path, path),
+            )
+        if result.rowcount:
+            self.on_change()
+
+    def create_turn(self, session_id, prompt, images, reference_path: str | None = None, *,
+                    image_edit: dict | None = None, edit_preview: bytes | None = None,
+                    edit_retry: str | None = None):
         turn_id = uuid4().hex
         title = " ".join(prompt.split())[:72] or "Tin nhắn có tệp đính kèm"
         with self.db:
             self.db.execute("""
-                INSERT INTO turns (id, session_id, prompt, images, status, created_at, reference_path)
-                VALUES (?, ?, ?, ?, 'running', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?)
-            """, (turn_id, session_id, prompt, json.dumps(images), reference_path))
+                INSERT INTO turns (id, session_id, prompt, images, status, created_at, reference_path,
+                                   image_edit, edit_preview, edit_retry)
+                VALUES (?, ?, ?, ?, 'running', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?, ?, ?, ?)
+            """, (turn_id, session_id, prompt, json.dumps(images), reference_path,
+                  json.dumps(image_edit) if image_edit else None, edit_preview, edit_retry))
             self.db.execute("""
                 UPDATE sessions SET
                     title = CASE WHEN (SELECT COUNT(*) FROM turns WHERE session_id = ?) = 1

@@ -54,26 +54,36 @@ sequenceDiagram
     alt Tải ảnh mới
         Note over UI: Preview cục bộ trong ô soạn, nút × để bỏ ảnh
         UI->>API: Gửi ảnh cùng lượt chat
-        API->>API: Xác thực, thử nén lossless PNG một khung
-        API->>R: Lưu raw 1:1
+        API->>API: Xác thực tệp
+        API->>R: Lưu nguyên byte input
     else Chỉnh tiếp ảnh đã lưu
         UI->>API: Gửi reference_path
         API->>R: Xác định đúng raw của phiên
     end
     API->>E: Mở thread Editor với developerInstructions và cấp bản sao raw
-    E->>E: Hiểu yêu cầu, chọn rule rồi ghi image-request.json
-    E->>G: Một lần gọi với prompt đã bổ sung rule và raw tham chiếu
-    G-->>API: Ảnh hoàn chỉnh của đúng lượt
-    alt GPT Image có trả tệp
-        API->>R: Lưu nguyên byte vào raw output
-        API->>API: Đọc kích thước và ghi lưu ý nếu có sai khác
-        API-->>UI: Hiển thị ảnh và lưu ý của lượt
-    else Công cụ không trả tệp
-        API-->>UI: Báo lý do chưa có ảnh mới
+    loop Lần đầu và tối đa CHATBOX_EDITOR_MAX_RETRIES lần sửa
+        E->>E: Ghi image-request.json cho lần thử
+        E->>G: Prompt và ảnh nguồn raw
+        G-->>API: Ảnh ứng viên raw
+        API->>API: Kiểm tra tệp, nguồn và kích thước
+        alt Tệp đạt kiểm tra kỹ thuật
+            API->>E: Kiểm tra ảnh ứng viên với nguồn và yêu cầu gốc
+            E-->>API: Kết quả kiểm tra hoặc prompt sửa
+        else Có lỗi kỹ thuật
+            API->>API: Tạo yêu cầu sửa theo lỗi
+        end
+        break Ảnh đạt chuẩn
+            API->>R: Lưu nguyên byte ảnh đạt chuẩn
+            API-->>UI: Hiển thị ảnh
+        end
+    end
+    opt Hết lượt sửa mà chưa đạt
+        API->>R: Lưu tối đa 3 ảnh chưa đạt gần nhất có thể xem
+        API-->>UI: Báo lỗi và hiển thị từng ảnh với lý do
     end
 ```
 
-Ảnh raw giữ nguyên byte của tệp GPT Image trả về. ChatBox tạo WebP compact riêng cho giao diện.
+Ảnh raw giữ nguyên byte của tệp GPT Image trả về. ChatBox tạo WebP trong bộ nhớ khi giao diện yêu cầu preview.
 
 ## Hiển thị compact và tải raw
 
@@ -82,18 +92,12 @@ sequenceDiagram
     actor UI as ChatBox
     participant API as Backend
     participant R as Kho raw input và output
-    participant P as Cache compact
 
     alt Ảnh trong chat hoặc danh sách
         UI->>API: GET /api/files/compact
-        API->>R: Đọc phiên bản tệp raw
-        API->>P: Tìm compact của phiên bản này
-        opt Thiếu cache hoặc raw đã đổi
-            API->>R: Đọc khung đầu
-            API->>API: EXIF, giữ tỷ lệ, tối đa 480 px, ICC sang sRGB khi khả dụng
-            API->>P: Lưu WebP compact
-        end
-        API-->>UI: WebP compact
+        API->>R: Đọc khung đầu của raw
+        API->>API: EXIF, tối đa 480 px, mã hóa WebP trong RAM
+        API-->>UI: WebP, Cache-Control no-store
     else Xem chi tiết hoặc tải ảnh gốc
         UI->>API: GET /api/files/detail/content
         API->>R: Mở raw đã lưu

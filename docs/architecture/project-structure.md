@@ -49,8 +49,7 @@ ChatBox/
 │   └── teacher/
 ├── runtime-data/
 │   ├── input/              # Được tạo khi backend khởi động
-│   ├── output/             # Thư mục kết quả theo phiên và lượt
-│   └── compact/            # Bộ nhớ đệm ảnh xem trước, tạo khi cần
+│   └── output/             # Thư mục kết quả theo phiên và lượt
 └── docs/
     ├── README.md
     ├── architecture/

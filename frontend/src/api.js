@@ -19,15 +19,14 @@ export function fileUrl(path, download = false) {
   return apiUrl(`/files/content?${query}`)
 }
 
-export function imageDetailContentUrl(path, download = false) {
-  const query = new URLSearchParams({ path })
-  if (download) query.set('download', 'true')
-  return apiUrl(`/files/detail/content?${query}`)
+export function imageDetailContentUrl(path) {
+  return apiUrl(`/files/detail/content?${new URLSearchParams({ path })}`)
 }
 
 export function filePreviewUrl(path) {
   const url = new URL('files', document.baseURI)
   url.searchParams.set('path', path)
+  url.searchParams.set('from', location.pathname + location.search + location.hash)
   return url.href
 }
 
